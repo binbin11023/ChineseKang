@@ -143,7 +143,7 @@
     <nav class="tabs" id="tabs">
       <button data-tab="overview" class="active">概览</button>
       <button data-tab="checks">校验</button>
-      <button data-tab="bom">材料</button>
+      <button data-tab="bom">造价</button>
       <button data-tab="draw">图纸</button>
       <button data-tab="steps">步骤</button>
       <button data-tab="season">四季</button>
@@ -165,16 +165,28 @@
       <button value="svg-plan" class="dlg-btn"><b>平面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-a" class="dlg-btn"><b>纵剖面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-b" class="dlg-btn"><b>横剖面图（SVG）</b><span>矢量图，可打印</span></button>
+      <button value="svg-axon" class="dlg-btn"><b>分层轴测图（SVG）</b><span>炕体构造与面层材料</span></button>
       <button value="png" class="dlg-btn"><b>三维效果图（PNG）</b><span>当前视角截图</span></button>
     </div>
     <div class="dlg-foot"><button value="cancel" class="ghost">关闭</button></div>
   </form>
 </dialog>
 
-<dialog id="drawDlg" class="drawdlg">
+<dialog id="quoteDlg" class="quotedlg" aria-labelledby="quoteTitle">
+  <form id="quoteForm">
+    <header><h3 id="quoteTitle">编辑本方案报价</h3><p class="sub">填写当地单价，自备材料可填 0。勾选本次采购的可选用品。</p></header>
+    <div id="quoteFields"></div>
+    <footer><button type="button" id="quoteCancel" class="ghost">取消</button><button class="primary" type="submit">应用报价</button></footer>
+  </form>
+</dialog>
+<dialog id="drawDlg" class="drawdlg" aria-labelledby="drawDlgTitle">
   <div class="drawdlg-head">
-    <b id="drawDlgTitle">图纸</b>
+    <label><b id="drawDlgTitle">图纸</b> <select id="drawSheet" aria-label="切换图纸"></select></label>
     <div>
+      <button id="drawZoomOut" aria-label="缩小图纸">−</button>
+      <output id="drawZoom" aria-live="polite"></output>
+      <button id="drawZoomIn" aria-label="放大图纸">＋</button>
+      <button id="drawFit">适应宽度</button>
       <button id="drawDlgSave" class="ghost">下载 SVG</button>
       <button id="drawDlgClose" class="primary">关闭</button>
     </div>

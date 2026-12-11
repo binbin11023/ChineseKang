@@ -1,8 +1,9 @@
 // 二维施工图：平面图 / 纵剖面 / 横剖面（SVG，带尺寸标注）
-import { FLUE_TYPES, ROOM_WALL_T } from './geom.js';
+import { FINISH, FLUE_TYPES, ROOM_WALL_T } from './geom.js';
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const mm = (v) => (v * 1000).toFixed(0);
+let sheetSerial = 0;
 
 class Svg {
   constructor(w, h) { this.w = w; this.h = h; this.o = []; }
@@ -70,6 +71,7 @@ class Svg {
     this.add(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="url(#${id})" stroke="none"/>`);
   }
   render() {
+    const prefix = 'sheet' + (++sheetSerial) + '-';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${this.w} ${this.h}" width="100%" style="background:#fff;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
 <defs>
 <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#e67e22"/></marker>
@@ -78,26 +80,85 @@ class Svg {
 <pattern id="conc" width="8" height="8" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="0.8" fill="#777"/><circle cx="6" cy="6" r="0.9" fill="#777"/><circle cx="6" cy="2" r="0.5" fill="#999"/></pattern>
 </defs>
 ${this.o.join('\n')}
-</svg>`;
+</svg>`.replace(/(id="|url\(#)(arr|hatch2?|conc)(?=[" )])/g, '$1' + prefix + '$2');
   }
 }
 
-function scaleTo(w, h, pad, roomL, roomW) {
-  return Math.min((w - pad * 2) / roomL, (h - pad * 2) / roomW);
+// 从三维模型的同一组构件生成轴测图，层间距只用于阅读。
+export function axonSVG(p, g) {
+  const svg = new Svg(860, 560);
+  const raised = p.type === 'jiakong';
+  const layers = [
+    { groups: [raised ? 'base' : 'damp'], name: raised ? '架空底板' : '防潮层', detail: raised ? `底板 ${mm(g.baseSlabT)} mm · 架空 ${mm(g.airGap)} mm` : `构造厚 ${mm(g.dampT)} mm`, color: '#677985' },
+    { groups: ['ins'], name: '保温与找坡', detail: `${raised ? '炉渣保温板' : '干土 / 炉渣'} ${mm(p.insT)} mm`, color: '#b6966d' },
+    { groups: ['kangWall', 'partition'], name: '炕墙与烟道', detail: `${g.nCh} 条烟道 · 净宽 ${mm(g.chW)} mm`, color: '#bc7054' },
+    { groups: ['slab'], name: '炕面板', detail: `${p.slabType === 'cast' ? '现浇混凝土' : '预制空心板'} ${mm(p.slabT)} mm`, color: '#94a5ab' },
+    { groups: ['plaster'], name: '找平层', detail: `抹面厚 ${mm(p.plasterT)} mm`, color: '#cfb98d' },
+    { groups: ['finish'], name: '装饰面', detail: `${FINISH[p.finish].name.split('（')[0]} · ${mm(p.finishT)} mm`, color: '#83a392' },
+  ];
+  const project = (x, y, z) => [0.86 * (x - g.kangX0) - 0.60 * z, 0.26 * (x - g.kangX0) + 0.40 * z - y];
+  const gap = Math.max(g.kangW, g.kangL) * 0.13;
+  const elevation = i => (i + (i >= 3 ? 2.5 : 0)) * gap;
+  const bounds = [];
+  const pieces = layers.map((layer, i) => {
+    const boxes = g.boxes.filter(b => layer.groups.includes(b.group));
+    for (const b of boxes) {
+      for (const x of [b.x0, b.x1]) for (const z of [b.z0, b.z1]) {
+        for (const y of [b.y0, b.y1]) bounds.push(project(x, y + elevation(i), z));
+      }
+    }
+    return boxes.sort((a, b) => a.z1 + a.x1 - b.z1 - b.x1);
+  });
+  const us = bounds.map(q => q[0]), vs = bounds.map(q => q[1]);
+  const minX = Math.min(...us), maxX = Math.max(...us), minY = Math.min(...vs), maxY = Math.max(...vs);
+  const scale = Math.min(495 / (maxX - minX), 418 / (maxY - minY));
+  const originX = 314 - (minX + maxX) / 2 * scale, originY = 303 - (minY + maxY) / 2 * scale;
+  const point = (x, y, z) => {
+    const [u, v] = project(x, y, z);
+    return [(originX + scale * u).toFixed(1), (originY + scale * v).toFixed(1)];
+  };
+  const face = (points, color, shade = 0) => {
+    const coords = points.map(q => q.join(',')).join(' ');
+    svg.add(`<polygon points="${coords}" fill="${color}" stroke="#514a40" stroke-width=".8" stroke-linejoin="round"/>`);
+    if (shade) svg.add(`<polygon points="${coords}" fill="#282420" opacity="${shade}"/>`);
+  };
+  svg.text(28, 34, '炕体构造分层轴测图', 21, '#302c28', 'start', 'bold');
+  svg.text(29, 57, `${raised ? '架空炕' : '落地炕'} · ${FLUE_TYPES[p.flueType].name}　 炕体 ${mm(g.kangL)} × ${mm(g.kangW)} × ${mm(g.kangH)} mm`, 12, '#655f56', 'start');
+  svg.line(28, 74, 832, 74, '#d6cec2');
+  svg.line(598, 94, 598, 508, '#e1dcd3');
+  layers.forEach((layer, i) => {
+    for (const b of pieces[i]) {
+      const y0 = b.y0 + elevation(i), y1 = b.y1 + elevation(i);
+      const left = b.wedge && b.wedge.lowAt === 'x0' ? y0 : y1;
+      const right = b.wedge && b.wedge.lowAt !== 'x0' ? y0 : y1;
+      const a = point(b.x0, left, b.z0), c = point(b.x1, right, b.z1);
+      const back = point(b.x1, right, b.z0), front = point(b.x0, left, b.z1);
+      face([a, back, c, front], layer.color);
+      face([back, point(b.x1, y0, b.z0), point(b.x1, y0, b.z1), c], layer.color, 0.22);
+      face([front, c, point(b.x1, y0, b.z1), point(b.x0, y0, b.z1)], layer.color, 0.10);
+    }
+    const y = 129 + (layers.length - 1 - i) * 63;
+    svg.rect(621, y - 13, 16, 16, layer.color, '#655f56', 0.7);
+    svg.text(648, y, layer.name, 15, '#302c28', 'start', 'bold');
+    svg.text(648, y + 20, layer.detail, 11.5, '#655f56', 'start');
+  });
+  svg.line(28, 525, 832, 525, '#d6cec2');
+  svg.text(28, 546, '各层沿竖向拉开展示，尺寸以标注为准。', 11, '#655f56', 'start');
+  return svg.render();
 }
 
 // ============ 平面图 ============
 // 标注策略：灶台左缘距房间左墙通常不足 0.2m，左侧放不下长文字，
 // 因此洞口一律用「编号圆圈 + 房间内空白区明细表」，尺寸线集中放在炕前空地与右侧墙外。
 export function planSVG(p, g) {
-  const W = 760, H = 640;
+  const W = 760, H = 730;
   const wt = ROOM_WALL_T;
   const out = !!g.stoveOut;
   // 室外灶时左侧要额外留出房间墙 + 灶台的空间
   const extL = out ? wt + p.stoveL + 0.12 : wt;
   const extR = wt;
   const spanX = p.roomL + extL + extR;
-  const s = Math.min((W - 175) / spanX, (H - 128) / (p.roomW + wt));
+  const s = Math.min((W - 175) / spanX, (H - 265) / (p.roomW + wt));
   const ox = (W - spanX * s) / 2 + 14;
   const oy = 64;
   const X = (x) => ox + (x + extL) * s;
@@ -132,15 +193,10 @@ export function planSVG(p, g) {
   // 炕
   svg.rect(X(g.kangX0), Z(0), g.kangL * s, g.kangW * s, '#fbf3e6', '#333', 1.6);
   svg.rect(X(g.inX0), Z(g.inZ0), g.inL * s, g.inW * s, '#fff', '#b8542a', 1);
-  // 烟道隔墙
-  for (let j = 0; j < g.nCh - 1; j++) {
-    const zc = g.parts[j];
-    const isBound = isHui && j === g.nCh / 2 - 1;
-    const xa = isBound ? g.inX0 : g.xA;
-    svg.rect(X(xa), Z(zc - p.partT / 2), (g.xB - xa) * s, p.partT * s, 'url(#hatch)', '#8a3d1c', 0.8);
+  // 从三维构件投影隔墙、分烟板与花洞挡砖。
+  for (const b of g.boxes.filter(b => b.group === 'partition')) {
+    svg.rect(X(b.x0), Z(b.z0), (b.x1 - b.x0) * s, (b.z1 - b.z0) * s, 'url(#hatch)', '#8a3d1c', 0.8);
   }
-  // 花洞挡砖
-  if (g.baffles) for (const b of g.baffles) svg.rect(X(b.x - 0.06), Z(b.z0), 0.12 * s, (b.z1 - b.z0) * s, 'url(#hatch)', '#8a3d1c', 0.6);
 
   // 烟气流向：每条烟道一条水平箭头（回洞式前半程向右、后半程折返向左）
   const ch = g.channels;
@@ -195,21 +251,23 @@ export function planSVG(p, g) {
   svg.tag(X((outX0 + outX1) / 2), Z((g.outZ0 + g.outZ1) / 2) + 3.6, '2', '#1a6fb4');
 
   // 清扫口（编号 ③）
-  const cleanX = g.chimLeft ? g.xB - 0.15 : g.xA + 0.15;
+  const cleanX = g.cleanX;
   svg.rect(X(cleanX - 0.06), Z(g.kangZ1) - 3, 0.12 * s, 5, '#333', '#333', 0.6);
   svg.tag(X(cleanX), Z(g.kangZ1) + 16.5, '3', '#333');
 
   // 剖切符号
   svg.line(X(g.kangX0 - 0.10), Z(g.inZ), X(g.kangX1 + 0.10), Z(g.inZ), '#7d3c98', 1, '6 3');
+  svg.text(X(g.kangX0 - 0.10), Z(g.inZ) - 6, 'A', 12, '#7d3c98', 'end', 'bold');
   svg.text(X(g.kangX1 + 0.10), Z(g.inZ) - 6, 'A', 12, '#7d3c98', 'end', 'bold');
   const bx = X((g.inX0 + g.inX1) / 2);
   svg.line(bx, Z(-wt) - 2, bx, Z(g.kangZ1 + 0.06), '#7d3c98', 1, '6 3');
   svg.text(bx, Z(-wt) - 8, 'B', 12, '#7d3c98', 'middle', 'bold');
+  svg.text(bx, Z(g.kangZ1 + 0.06) + 12, 'B', 12, '#7d3c98', 'middle', 'bold');
 
   // 尺寸：房间长在底部，炕长/烟道净长在炕前空地，进深/炕宽在右侧墙外
   svg.dimH(X(0), X(p.roomL), Z(p.roomW) + 24, `房间长 ${p.roomL}m`);
-  svg.dimH(X(g.kangX0), X(g.kangX1), Z(g.kangZ1) + 28, `炕长 ${g.kangL.toFixed(2)}m`);
-  svg.dimH(X(g.inX0), X(g.inX1), Z(g.kangZ1) + 46, `烟道净长 ${g.inL.toFixed(2)}m`);
+  svg.dimH(X(g.kangX0), X(g.kangX1), Z(p.roomW) + 43, `炕长 ${g.kangL.toFixed(2)}m`);
+  svg.dimH(X(g.inX0), X(g.inX1), Z(p.roomW) + 62, `烟道净长 ${g.inL.toFixed(2)}m`);
   const xr = X(p.roomL + wt);
   svg.line(xr, Z(0), xr + 52, Z(0), '#bbb', 0.6, '2 2');
   svg.line(xr, Z(p.roomW), xr + 20, Z(p.roomW), '#bbb', 0.6, '2 2');
@@ -217,8 +275,8 @@ export function planSVG(p, g) {
   svg.dimV(xr + 16, Z(0), Z(p.roomW), `进深 ${p.roomW}m`);
   svg.dimV(xr + 44, Z(0), Z(g.kangW), `炕宽 ${g.kangW}m`);
 
-  // 洞口明细表（放在炕前空地左侧）
-  const tx = X(0) + 16, ty = Z(g.kangZ1) + 62, tw = Math.min(352, X(p.roomL) - 0.95 * s - tx);
+  // 明细固定在图框下方，小房间也能完整读出每一行。
+  const tx = 18, ty = H - 119, tw = W - 36;
   const outBot = g.outTop - p.outH;
   const rows = [
     ['1', `进火口（喉眼） ${mm(p.inW)}×${mm(p.inH)}，底距地 ${mm(g.inBot)}${out ? `，过墙长 ${mm(g.throatLen)}` : ''}`, '#b8542a'],
@@ -320,13 +378,16 @@ export function sectionASVG(p, g) {
   svg.rect(X(g.inX0), Y(g.yFloor), g.inL * s, (g.yFloor - g.yIns0) * s, 'url(#hatch2)', '#7d6b5a', 0.8);
   svg.haloText(X((g.inX0 + g.inX1) / 2), Y((g.yFloor + g.yIns0) / 2) + 4, `保温蓄热层 ${mm(p.insT)}`, 10.5, '#5d4c3e');
   if (p.type === 'luodi') svg.rect(X(g.kangX0), Y(g.dampT), g.kangL * s, Math.max(1.5, g.dampT * s), '#1c2a3a', '#1c2a3a', 0.5);
+  else {
+    svg.rect(X(g.inX0), Y(g.airGap + g.baseSlabT), g.inL * s, g.baseSlabT * s, 'url(#conc)', '#333', 0.8);
+    svg.haloText(X((g.inX0 + g.inX1) / 2), Y(g.airGap / 2), `架空层 ${mm(g.airGap)}`, 10, '#555');
+  }
   svg.rect(X(g.inX0), Y(g.slabBottom), g.inL * s, p.flueH * s, '#fff', '#b8542a', 1);
   svg.line(X(g.inX0), Y(g.yFloor), X(g.inX1), Y(g.yFloor + g.rise1), '#e67e22', 1.8, '5 3');
   // 烟气流向（只画箭头，文字说明见左上角）
-  const ya = Y(g.yFloor + p.flueH * 0.70), yb = Y(g.yFloor + p.flueH * 0.34);
+  const ya = Y(g.yFloor + p.flueH * 0.60);
   const xa = X(g.inX0 + 0.25), xb = X(g.inX1 - 0.2);
-  if (isHui) { svg.arrow(xa, ya, xb, ya); svg.arrow(xb, yb, xa, yb); }
-  else svg.arrow(xa, ya, xb, ya);
+  svg.arrow(xa, ya, xb, ya);
 
   svg.rect(X(g.kangX0), Y(g.slabTop), g.kangL * s, p.slabT * s, 'url(#conc)', '#333', 1.2);
   svg.rect(X(g.kangX0), Y(g.kangH), g.kangL * s, Math.max(2, (p.plasterT + p.finishT) * s), '#d9c9a8', '#333', 0.8);
@@ -373,7 +434,7 @@ export function sectionASVG(p, g) {
     '单位：mm（除注明外）',
     `橙色虚线 = 烟道底找坡 ${(g.slope * 1000).toFixed(0)}‰，总抬升 ${mm(g.riseTotal)}`,
     `进火口顶距炕面板底 ${mm(p.inTopGap)}（规范要求 50~100）`,
-    isHui ? '烟气流向：前半程（近室内侧烟道）→ 炕尾折返 → 后半程（近后墙侧）→ 烟囱'
+    isHui ? '本剖面经过进烟道，烟气向炕尾流动；相邻回烟道的折返路径见平面图。'
       : '烟气流向：自进火口直通炕尾 → 汇烟室 → 烟囱',
     out ? `室外灶：灶膛在墙外，烟气经 ${mm(g.throatLen)}mm 过墙烟道进炕，内壁须抹光`
       : '烟囱、出烟口位于剖面后方；墙体与烟囱在 1.2m 处折断',
@@ -418,9 +479,15 @@ export function sectionBSVG(p, g) {
   else svg.rect(Z(0), Y(g.airGap + g.baseSlabT), g.inW * s, g.baseSlabT * s, 'url(#conc)', '#333', 0.8);
   // 烟道
   svg.rect(Z(0), Y(g.slabBottom), g.inW * s, p.flueH * s, '#fff', '#b8542a', 1);
-  for (let j = 0; j < g.nCh - 1; j++) {
-    const zc = g.parts[j];
-    svg.rect(Z(zc - p.partT / 2), Y(g.slabBottom), p.partT * s, p.flueH * s, 'url(#hatch)', '#8a3d1c', 0.8);
+  const cutX = (g.inX0 + g.inX1) / 2;
+  for (const b of g.boxes.filter(b => b.x0 <= cutX && cutX < b.x1 &&
+    (b.group === 'partition' || (b.group === 'ins' && b.y0 >= g.yFloor)))) {
+    const t = (cutX - b.x0) / (b.x1 - b.x0);
+    const fraction = b.wedge ? (b.wedge.lowAt === 'x0' ? t : 1 - t) : 1;
+    const height = fraction * (b.y1 - b.y0);
+    const brick = b.group === 'partition';
+    svg.rect(Z(b.z0), Y(b.y0 + height), (b.z1 - b.z0) * s, height * s,
+      brick ? 'url(#hatch)' : 'url(#hatch2)', brick ? '#8a3d1c' : '#7d6b5a', 0.8);
   }
   for (let i = 0; i < g.nCh; i++) {
     const c = g.channels[i];
@@ -442,13 +509,13 @@ export function sectionBSVG(p, g) {
   svg.rect(lx, ly, lw, lh, '#fcfaf6', '#d8d2c6', 1);
   svg.text(lx + 10, ly + 15, '构造层次（自上而下）', 10.5, '#555', 'start', 'bold');
   const layers = [
-    [`面层 ${mm(p.plasterT + p.finishT)}（找平 + 装饰）`, '#d9c9a8', '#333'],
-    [`钢筋混凝土炕面板 ${mm(p.slabT)}`, 'url(#conc)', '#333'],
+    [`找平 ${mm(p.plasterT)} + ${FINISH[p.finish].name.split('（')[0]} ${mm(p.finishT)}`, '#d9c9a8', '#333'],
+    [`${p.slabType === 'precast' ? '预制空心板' : '现浇钢筋混凝土板'} ${mm(p.slabT)}`, 'url(#conc)', '#333'],
     [`烟道 ${mm(p.flueH)}，砖砌隔墙 ${mm(p.partT)}`, '#fff', '#b8542a'],
-    [`保温蓄热层 ${mm(p.insT)}（干土 / 炉渣）`, 'url(#hatch2)', '#7d6b5a'],
+    [`保温 ${mm(p.insT)}（${p.type === 'luodi' ? '干土 / 炉渣' : '炉渣保温板'}）`, 'url(#hatch2)', '#7d6b5a'],
     [p.type === 'luodi' ? '防潮层（塑料薄膜）' : '架空底板 + 通风口', p.type === 'luodi' ? '#1c2a3a' : 'url(#conc)', '#333'],
     [`炕墙 ${mm(p.wallT)}（实心砖）`, 'url(#hatch)', '#8a3d1c'],
-    ['炕沿木（硬木）', '#a9764a', '#5d3a1a'],
+    ['炕沿木', '#a9764a', '#5d3a1a'],
   ];
   layers.forEach((L, i) => {
     const yy = ly + 30 + i * 15;

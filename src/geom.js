@@ -231,6 +231,11 @@ export const DEFAULT_PRICES = {
   labor: 300,       // 元/工日 瓦工
   labor2: 220,      // 元/工日 小工
   misc: 550,        // 元 其它五金（CO报警器/烟囱帽/插板/炉篦/清扫口门等）
+  alarm: 130, rainCap: 80, birdMesh: 25, damper: 60, grate: 60,
+  cleanDoor: 40, pot: 120, flashing: 150, fibre: 12, lintel: 45, shelter: 320,
+  summerMat: 25, bedding: 90, transport: 0,
+  stoveDoor: null, ashDoor: null, ventCover: null, // 随灶门、通风口尺寸询价
+  ...Object.fromEntries(Object.entries(FINISH).map(([key, finish]) => ['finish_' + key, finish.price])),
 };
 
 export const DEFAULTS = {
@@ -264,6 +269,7 @@ export const DEFAULTS = {
   surfT: 35,
   // —— 单价 ——
   prices: { ...DEFAULT_PRICES },
+  optionalItems: { summerMat: true, bedding: true },
 };
 
 const BRICK_VOL = 0.24 * 0.115 * 0.053 + 0.01 * (0.24 * 0.053 + 0.115 * 0.053 + 0.24 * 0.115); // 含灰缝单砖体积 ≈ 0.00197
@@ -536,22 +542,17 @@ export function derive(p) {
   add('kangWallFront', 'kangWall', 'brick', g.kangX0, g.kangX1, yWall0, g.slabBottom, g.kangZ1 - wallT, g.kangZ1);
   // 炕墙：左墙（带进火口 / 出烟口）
   const buildSideWall = (side, x0, x1, ports) => {
-    const zs = [g.inZ0, g.inZ1];
-    // 先按 z 方向切分
-    let zc = [g.inZ0];
-    const cuts = ports.map((pt) => [pt.z0, pt.z1]).sort((a, b) => a[0] - b[0]);
-    for (const c of cuts) { zc.push(c[0]); zc.push(c[1]); }
-    zc.push(g.inZ1);
-    for (let k = 0; k < zc.length; k += 2) {
+    const cuts = ports.flatMap(pt => [pt.z0, pt.z1]).filter(z => z > g.inZ0 && z < g.inZ1);
+    const zc = [g.inZ0, ...new Set(cuts), g.inZ1].sort((a, b) => a - b);
+    for (let k = 0; k < zc.length - 1; k++) {
       const za = zc[k], zb = zc[k + 1];
-      if (zb - za < 1e-4) continue;
-      const port = ports.find((pt) => Math.abs(pt.z0 - za) < 1e-6);
-      if (!port) {
-        add(`${side}Wall${k}`, 'kangWall', 'brick', x0, x1, yWall0, g.slabBottom, za, zb);
-      } else {
-        add(`${side}WallLow${k}`, 'kangWall', 'brick', x0, x1, yWall0, port.y0, za, zb);
-        add(`${side}WallUp${k}`, 'kangWall', 'brick', x0, x1, port.y1, g.slabBottom, za, zb);
+      const openings = ports.filter(pt => pt.z0 < zb && pt.z1 > za).sort((a, b) => a.y0 - b.y0);
+      let bottom = yWall0;
+      for (const [j, pt] of openings.entries()) {
+        add(`${side}Wall${k}Below${j}`, 'kangWall', 'brick', x0, x1, bottom, Math.min(pt.y0, g.slabBottom), za, zb);
+        bottom = Math.max(bottom, pt.y1);
       }
+      add(`${side}Wall${k}`, 'kangWall', 'brick', x0, x1, bottom, g.slabBottom, za, zb);
     }
   };
   const leftPorts = [{ z0: g.portZ0, z1: g.portZ1, y0: g.inBot, y1: g.inTop }];

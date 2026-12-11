@@ -1,8 +1,8 @@
 // 主程序：参数表单、实时计算、三维联动、结果面板、导出与打印
 import { DEFAULTS, DEFAULT_PRICES, derive, FLUE_TYPES, KANG_TYPES, FUELS, FUEL_PRICES, FINISH, STOVE_POS, CLIMATES, SEASONS } from './geom.js';
-import { compute, matchFuel, ENVELOPE, r1, r2, r3 } from './calc.js';
+import { BUDGET_GROUPS, compute, matchFuel, ENVELOPE, r1, r2, r3 } from './calc.js';
 import { KangScene, HEAT_RANGE } from './scene.js';
-import { planSVG, sectionASVG, sectionBSVG } from './draw.js';
+import { planSVG, sectionASVG, sectionBSVG, axonSVG } from './draw.js';
 import { STEPS, resolveStep, BUILD_LAYERS, buildLayersUpTo, buildNewNames } from './steps.js';
 import { heatLegendCanvas } from './textures.js';
 
@@ -165,16 +165,19 @@ function applyParams(params) {
     if (field.type === 'check' && typeof value === 'boolean') setP(key, value);
     if (!field.type && Number.isFinite(value)) {
       const scale = field.scale || 1;
-      const bounded = Math.max(field.min, Math.min(field.max, value / scale));
+      const bounded = key.startsWith('prices.') ? Math.max(0, r2(value)) : Math.max(field.min, Math.min(field.max, value / scale));
       setP(key, (key === 'burns' ? Math.round(bounded) : bounded) * scale);
     }
   }
   for (const key of ['finishT', 'partT']) {
     if (Number.isFinite(params[key]) && params[key] > 0) setP(key, params[key]);
   }
-  for (const key of Object.keys(DEFAULT_PRICES)) {
+  for (const key of [...Object.keys(DEFAULT_PRICES), 'baseConcrete']) {
     if (!FIELDS.has('prices.' + key) && Number.isFinite(params.prices?.[key]) && params.prices[key] >= 0)
       state.p.prices[key] = params.prices[key];
+  }
+  for (const key of Object.keys(DEFAULTS.optionalItems)) {
+    if (typeof params.optionalItems?.[key] === 'boolean') state.p.optionalItems[key] = params.optionalItems[key];
   }
 }
 
@@ -205,6 +208,15 @@ function buildForm() {
         const c = row.querySelector('input');
         c.checked = !!getP(it.k);
         c.addEventListener('change', () => { setP(it.k, c.checked); onParamChange(it.k); });
+      } else if (it.k.startsWith('prices.')) {
+        row.innerHTML = `<label class="quote-field"><span>${it.label}（${it.unit}）</span>
+          <input type="number" min="0" step="0.01" required></label>`;
+        const input = row.querySelector('input');
+        input.value = getP(it.k);
+        input.addEventListener('change', () => {
+          if (input.validity.valid) { setP(it.k, input.valueAsNumber); onParamChange(it.k); }
+          else input.value = getP(it.k);
+        });
       } else if (it.type === 'button') {
         row.innerHTML = `<button class="ghost" style="width:100%">${it.text}</button>`;
         row.querySelector('button').addEventListener('click', () => {
@@ -272,7 +284,8 @@ function syncForm() {
     else if (it.type === 'check') row.querySelector('input').checked = !!getP(k);
     else if (it.type !== 'button') {
       const v = getP(k) / (it.scale || 1);
-      row.querySelector('input[type=range]').value = v;
+      const range = row.querySelector('input[type=range]');
+      if (range) range.value = v;
       row.querySelector('input[type=number]').value = v;
     }
   }
@@ -367,6 +380,10 @@ function renderTab() {
   body.innerHTML = fn();
   body.scrollTop = sc;
   if (state.tab === 'draw') bindDrawEvents();
+  if (state.tab === 'bom') {
+    $('#editQuotes').addEventListener('click', openQuotes);
+    $('#saveEstimate').addEventListener('click', () => exportAs('csv'));
+  }
   if (state.tab === 'steps') bindStepEvents();
   if (state.tab === 'season') bindSeasonEvents();
 }
@@ -562,86 +579,110 @@ function tabChecks() {
   </div>`;
 }
 
-function tabBom() {
-  const { p, r } = state;
-  const e = r.econ;
-  const mat = r.bom.reduce((s, i) => s + i.amount, 0);
-  const labor = r.bom.filter((i) => i.name.includes('人工')).reduce((s, i) => s + i.amount, 0);
-  const selfFuel = p.prices.fuelPrice === 0;
-  const clim = CLIMATES[p.climate];
-  const build = r.bom.filter((i) => !i.opt), extra = r.bom.filter((i) => i.opt);
-  const row = (i) => `<tr class="${i.opt ? 'optrow' : ''}"><td>${i.name}<span class="sub"> · ${i.spec}</span>${i.opt ? ' <span class="tag">可选</span>' : ''}${i.note ? `<span class="note">${i.note}</span>` : ''}</td>
-          <td class="num">${i.qty} ${i.unit}</td><td class="num">${i.price.toFixed(2)}</td><td class="num">${fmtMoney(i.amount)}</td></tr>`;
-  return `
-  <div class="card">
-    <h3>造价估算 <span class="tag">参考价 · 可按当地改</span></h3>
-    <div class="big">${fmtMoney(r.cost.build)}<small> 土建（材料 ${fmtMoney(mat - labor - r.cost.extra)} + 人工 ${fmtMoney(labor)}）</small></div>
-    <p class="sub">另需停火期用品 <b>${fmtMoney(r.cost.extra)}</b>（竹凉席、炕褥，可选）。合计 ${fmtMoney(r.cost.total)}。</p>
-    <p class="sub">单价取自 2025 年下半年南方某县政府公布的建设工程材料信息价中值，各地差异较大，可在左侧"参考单价"里按当地实际调整。</p>
-  </div>
-  <div class="card">
-    <h3>材料清单</h3>
-    <table class="bom">
-      <thead><tr><th>名称 / 规格</th><th class="num">数量</th><th class="num">单价</th><th class="num">合价</th></tr></thead>
-      <tbody>
-        ${build.map(row).join('')}
-        <tr class="total"><td>土建小计</td><td class="num"></td><td class="num"></td><td class="num">${fmtMoney(r.cost.build)}</td></tr>
-        ${extra.map(row).join('')}
-        <tr class="total"><td>合计</td><td class="num"></td><td class="num"></td><td class="num">${fmtMoney(r.cost.total)}</td></tr>
-      </tbody>
-    </table>
-  </div>
-  <div class="card">
-    <h3>一个采暖季的运行成本</h3>
-    <dl class="kv">
-      <dt>每天需热</dt><dd>${r1(e.E_need_day)} MJ</dd>
-      <dt>每天烧</dt><dd>${e.kgGiveDay} kg <small>（按需 ${r1(e.kgNeedDay)} kg）</small></dd>
-      <dt>采暖期</dt><dd>约 ${e.heatDays} 天 <small>（${clim.period}）</small></dd>
-      <dt>燃料费</dt><dd>${fmtMoney(e.seasonFuelCost)}${selfFuel ? ' <small>（柴自砍）</small>' : ''}</dd>
-      <dt>对照：1.5kW 电暖器</dt><dd>${fmtMoney(e.elecCost)} <small>（每天 10h）</small></dd>
-    </dl>
-    <p class="sub">${selfFuel
-    ? '柴能自给时燃料成本几乎为零，火炕一个采暖季就能省下电暖器的钱，造价大约 3~4 个采暖季收回。'
-    : '外购柴时，火炕与电暖器的运行成本差不多。火炕的真正优势是"做饭 + 取暖一体"和辐射取暖的舒适度。如果柴能自砍（赣南林区很常见），把燃料单价填 0，回收期会明显缩短。'}</p>
-  </div>`;
+const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
+const quoteMoney = value => currency.format(value);
+const totalLabel = cost => cost.unquoted ? '已报价合计' : '预算合计';
+
+function budgetTable(r) {
+  return `<table class="bom estimate-table"><thead><tr><th>项目 / 规格</th><th>数量</th><th>单价（元）</th><th>合价（元）</th></tr></thead><tbody>
+    ${Object.entries(BUDGET_GROUPS).map(([group, title]) => `<tr class="estimate-group"><th scope="rowgroup" colspan="3">${title}</th><th class="num">${r.cost[group].toFixed(2)}</th></tr>
+      ${r.bom.filter(i => i.group === group).map(i => `<tr${i.included ? '' : ' class="omitted"'}><td><b>${i.name}</b><small>${i.spec}</small><small class="print-estimate-note">${i.note}</small>${!i.included ? '<small>未选购</small>' : ''}</td>
+        <td class="num">${i.qty}<small>${i.unit}</small></td><td class="num">${i.price?.toFixed(2) ?? '待报价'}</td><td class="num">${i.price === null ? '—' : (i.included ? i.amount : 0).toFixed(2)}</td></tr>`).join('')}`).join('')}
+    <tr class="total"><td colspan="3">${totalLabel(r.cost)}</td><td class="num">${r.cost.total.toFixed(2)}</td></tr></tbody></table>`;
 }
 
-function tabDraw() {
-  const { p, g } = state;
-  return `
-  <div class="card">
-    <h3>施工图 <span class="tag">随参数实时更新</span></h3>
-    <p class="sub">图上尺寸单位为 mm（除注明外）。可直接打印或导出 SVG 交给施工队。</p>
+function tabBom() {
+  const { r } = state;
+  const { cost, econ, forecast } = r;
+  const fuel = forecast.fuel;
+  return `<div class="card estimate-summary">
+    <div class="estimate-head"><h3>施工与采购预算</h3><button id="editQuotes" class="ghost">编辑报价</button></div>
+    <div class="big" id="estimateTotal">${quoteMoney(cost.total)}</div>
+    ${cost.unquoted ? `<p class="quote-pending">已报价合计 · ${cost.unquoted} 项待询价：${r.bom.filter(i => i.included && i.price === null).map(i => i.name).join('、')}</p>` : ''}
+    <div class="cost-bar" aria-hidden="true">${Object.keys(BUDGET_GROUPS).map(k => `<i class="cost-${k}" style="flex-grow:${cost[k]}"></i>`).join('')}</div>
+    <dl class="cost-breakdown">${Object.entries(BUDGET_GROUPS).map(([k, name]) => `<div><dt><i class="cost-${k}"></i>${name}</dt><dd>${quoteMoney(cost[k])}</dd></div>`).join('')}</dl>
+    <p class="sub">土建小计 ${quoteMoney(cost.build)}。运输按整单报价计入，可选用品按勾选计入。</p>
   </div>
-  <div class="drawbox" id="drawPlan">${planSVG(p, g)}</div>
-  <div class="drawbox" id="drawA">${sectionASVG(p, g)}</div>
-  <div class="drawbox" id="drawB">${sectionBSVG(p, g)}</div>
-  <div class="card">
-    <h3>看图要点</h3>
-    <ul class="note-list">
-      <li><b>平面图</b>：先看烟道条数和走向（橙色箭头），再看进火口、出烟口位置是否与灶膛、烟囱对正。</li>
-      <li><b>A-A 纵剖面</b>：重点核对进火口上檐距炕面板底 50~100mm、烟道底找坡、炕面板搭接。</li>
-      <li><b>B-B 横剖面</b>：核对烟道宽度与隔墙厚度。</li>
-    </ul>
-  </div>`;
+  <div class="card"><div class="estimate-head"><h3>分项清单</h3><button id="saveEstimate" class="ghost">下载 CSV</button></div>${budgetTable(r)}</div>
+  <div class="card"><h3>采暖季运行费</h3><dl class="kv">
+    <dt>每次投料 / 每日次数</dt><dd>${fuel.perBurn} kg × ${state.p.burns} 次</dd>
+    <dt>采暖期 / 燃料单价</dt><dd>${econ.heatDays} 天 · ${quoteMoney(econ.fuelPrice)}/kg</dd>
+    <dt>按当前投料方案</dt><dd>${r2(fuel.perSeason)} kg · ${quoteMoney(fuel.costSeason)}</dd>
+    <dt>按房间需热量折算</dt><dd>${r2(econ.kgNeedDay * econ.heatDays)} kg · ${quoteMoney(econ.seasonFuelCost)}</dd>
+    <dt>电暖器对照</dt><dd>${quoteMoney(econ.elecCost)}<small>（1.5 kW，每天 10 h）</small></dd>
+  </dl></div>`;
+}
+
+function openQuotes() {
+  flushParamChange();
+  $('#quoteFields').innerHTML = Object.entries(BUDGET_GROUPS).map(([group, title]) =>
+    `<fieldset><legend>${title}</legend>${state.r.bom.filter(i => i.group === group).map(i => {
+      const auto = i.key === 'baseConcrete';
+      const needsQuote = DEFAULT_PRICES[i.key] === null;
+      const value = auto && state.p.prices.baseConcrete == null ? '' : i.price ?? '';
+      return `<div class="quote-line"><label for="price-${i.key}"><b>${i.name}</b><small>${i.spec} · ${i.qty} ${i.unit}</small></label>
+        <span><input id="price-${i.key}" data-price="${i.key}" type="number" min="0" step="0.01" value="${value}"
+          ${auto ? `placeholder="${i.price}"` : needsQuote ? 'placeholder="待报价"' : 'required'} aria-label="${i.name}单价"> 元/${i.unit}</span>
+        ${i.opt ? `<label><input type="checkbox" data-include="${i.key}" ${i.included ? 'checked' : ''}> 计入预算</label>` : ''}
+        ${auto ? '<small>留空时根据水泥、砂和碎石的单价计算。</small>' : ''}${i.note ? `<details><summary>估算说明</summary>${i.note}</details>` : ''}</div>`;
+    }).join('')}</fieldset>`).join('');
+  $('#quoteDlg').showModal();
+  $('#quoteFields').scrollTop = 0;
+}
+
+function saveQuotes(event) {
+  event.preventDefault();
+  for (const input of $$('#quoteFields [data-price]')) {
+    if (input.value === '') delete state.p.prices[input.dataset.price];
+    else state.p.prices[input.dataset.price] = input.valueAsNumber;
+  }
+  for (const input of $$('#quoteFields [data-include]')) state.p.optionalItems[input.dataset.include] = input.checked;
+  $('#quoteDlg').close();
+  syncForm();
+  refresh(false);
+}
+
+const SHEETS = [
+  { key: 'plan', id: 'drawPlan', title: '火炕平面图', render: planSVG },
+  { key: 'a', id: 'drawA', title: 'A-A 纵剖面图', render: sectionASVG },
+  { key: 'b', id: 'drawB', title: 'B-B 横剖面图', render: sectionBSVG },
+  { key: 'axon', id: 'drawAxon', title: '炕体构造分层轴测图', render: axonSVG },
+];
+
+function tabDraw() {
+  return `<div class="card"><h3>设计图纸</h3><p class="sub">打开图纸可放大尺寸、切换图幅或下载 SVG。标注单位为 mm，另有注明的除外。</p></div>
+    ${SHEETS.map(sheet => `<button class="drawbox sheet-preview" id="${sheet.id}" data-sheet="${sheet.key}" aria-label="查看${sheet.title}">
+      <b>${sheet.title}</b>${sheet.render(state.p, state.g)}</button>`).join('')}`;
+}
+
+const ZOOM_LEVELS = [100, 150, 200, 300, 400];
+let zoomIndex = 0;
+
+function zoomSheet(index) {
+  const body = $('#drawDlgBody'), svg = $('svg', body);
+  const oldWidth = svg.getBoundingClientRect().width, oldHeight = svg.getBoundingClientRect().height;
+  const cx = (body.scrollLeft + body.clientWidth / 2) / oldWidth;
+  const cy = (body.scrollTop + body.clientHeight / 2) / oldHeight;
+  zoomIndex = Math.max(0, Math.min(index, ZOOM_LEVELS.length - 1));
+  const percent = ZOOM_LEVELS[zoomIndex];
+  svg.style.width = percent + '%';
+  $('#drawZoom').textContent = percent + '%';
+  $('#drawZoomOut').disabled = zoomIndex === 0;
+  $('#drawZoomIn').disabled = zoomIndex === ZOOM_LEVELS.length - 1;
+  body.scrollLeft = zoomIndex ? cx * svg.getBoundingClientRect().width - body.clientWidth / 2 : 0;
+  body.scrollTop = zoomIndex ? cy * svg.getBoundingClientRect().height - body.clientHeight / 2 : 0;
+}
+
+function showSheet(key) {
+  const sheet = SHEETS.find(s => s.key === key);
+  $('#drawSheet').value = key;
+  $('#drawDlgBody').innerHTML = sheet.render(state.p, state.g);
+  if (!$('#drawDlg').open) $('#drawDlg').showModal();
+  zoomSheet(0);
 }
 
 function bindDrawEvents() {
-  const map = [
-    ['#drawPlan', '火炕平面图', () => planSVG(state.p, state.g), 'svg-plan'],
-    ['#drawA', 'A-A 纵剖面图', () => sectionASVG(state.p, state.g), 'svg-a'],
-    ['#drawB', 'B-B 横剖面图', () => sectionBSVG(state.p, state.g), 'svg-b'],
-  ];
-  for (const [sel, title, fn, kind] of map) {
-    const el = $(sel);
-    if (!el) continue;
-    el.addEventListener('click', () => {
-      $('#drawDlgTitle').textContent = title;
-      $('#drawDlgBody').innerHTML = fn();
-      $('#drawDlg').showModal();
-      $('#drawDlgSave').onclick = () => exportAs(kind);
-    });
-  }
+  for (const button of $$('#tabBody [data-sheet]')) button.addEventListener('click', () => showSheet(button.dataset.sheet));
 }
 
 function tabSteps() {
@@ -1250,17 +1291,21 @@ function exportAs(kind) {
   const { p, g, r } = state;
   const stamp = new Date().toISOString().slice(0, 10);
   if (kind === 'json') {
-    download(`火炕设计_${stamp}.json`, JSON.stringify({ params: p, derived: { kangH: g.kangH, nCh: g.nCh, chW: g.chW, riseTotal: g.riseTotal }, cost: r.cost.total }, null, 2), 'application/json');
+    download(`火炕设计_${stamp}.json`, JSON.stringify({ params: p, derived: { kangH: g.kangH, nCh: g.nCh, chW: g.chW, riseTotal: g.riseTotal }, cost: r.cost.total, budget: r.cost, items: r.bom }, null, 2), 'application/json');
   } else if (kind === 'csv') {
-    const rows = [['名称', '规格', '数量', '单位', '单价(元)', '合价(元)', '备注']];
-    for (const i of r.bom) rows.push([i.name, i.spec, i.qty, i.unit, i.price, i.amount, i.note]);
-    rows.push(['合计', '', '', '', '', r.cost.total, '']);
+    const rows = [['类别', '名称', '规格', '数量', '单位', '单价(元)', '计入合价(元)', '状态', '备注']];
+    for (const [key, title] of Object.entries(BUDGET_GROUPS)) {
+      for (const i of r.bom.filter(i => i.group === key))
+        rows.push([title, i.name, i.spec, i.qty, i.unit, i.price?.toFixed(2) ?? '', i.price === null ? '' : (i.included ? i.amount : 0).toFixed(2), !i.included ? '未选购' : i.price === null ? '待报价' : '已计入', i.note]);
+      rows.push([title, '小计', '', '', '', '', r.cost[key].toFixed(2), '', '']);
+    }
+    rows.push(['', totalLabel(r.cost), '', '', '', '', r.cost.total.toFixed(2), '', r.cost.unquoted ? `${r.cost.unquoted} 项待报价` : '']);
     const csv = '\uFEFF' + rows.map((x) => x.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     download(`火炕材料清单_${stamp}.csv`, csv, 'text/csv;charset=utf-8');
-  } else if (kind === 'svg-plan') download(`火炕平面图_${stamp}.svg`, planSVG(p, g), 'image/svg+xml');
-  else if (kind === 'svg-a') download(`火炕纵剖面_${stamp}.svg`, sectionASVG(p, g), 'image/svg+xml');
-  else if (kind === 'svg-b') download(`火炕横剖面_${stamp}.svg`, sectionBSVG(p, g), 'image/svg+xml');
-  else if (kind === 'png') {
+  } else if (kind.startsWith('svg-')) {
+    const sheet = SHEETS.find(s => s.key === kind.slice(4));
+    download(`${sheet.title}_${stamp}.svg`, sheet.render(p, g), 'image/svg+xml');
+  } else if (kind === 'png') {
     const url = scene3d.screenshot();
     const a = document.createElement('a');
     a.href = url; a.download = `火炕效果图_${stamp}.png`; a.click();
@@ -1317,9 +1362,7 @@ function buildPrintable() {
     : '所有校核项均通过。'}</div>
   </div>
 
-  <div class="p-page">
-    ${sec('四、施工图', `<div class="drawbox">${planSVG(p, g)}</div><div class="drawbox">${sectionASVG(p, g)}</div><div class="drawbox">${sectionBSVG(p, g)}</div>`)}
-  </div>
+  ${SHEETS.map(sheet => `<div class="p-page print-sheet">${sec(sheet.title, sheet.render(p, g))}</div>`).join('')}
 
   <div class="p-page">
     ${sec('五、四季使用与封炕', `
@@ -1345,9 +1388,7 @@ function buildPrintable() {
   </div>
 
   <div class="p-page">
-    ${sec('六、材料清单', `<table><thead><tr><th>名称</th><th>规格</th><th>数量</th><th>单位</th><th>单价</th><th>合价</th><th>备注</th></tr></thead><tbody>
-      ${r.bom.map((i) => `<tr><td>${i.name}</td><td>${i.spec}</td><td>${i.qty}</td><td>${i.unit}</td><td>${i.price.toFixed(2)}</td><td>${Math.round(i.amount)}</td><td>${i.note}</td></tr>`).join('')}
-      <tr><td colspan="5"><b>合计</b></td><td><b>${Math.round(r.cost.total)}</b></td><td></td></tr></tbody></table>`)}
+    ${sec('六、施工与采购预算', budgetTable(r))}
   </div>
 
   ${STEPS.map((raw, i) => {
@@ -1450,7 +1491,9 @@ function init() {
     const v = e.target.value;
     if (!v) return;
     const pre = structuredClone(PRESETS[v]);
-    state.p = { ...structuredClone(DEFAULTS), ...pre, prices: { ...DEFAULT_PRICES } };
+    const prices = { ...state.p.prices };
+    if ((pre.fuel ?? DEFAULTS.fuel) !== state.p.fuel) delete prices.fuelPrice;
+    state.p = { ...structuredClone(DEFAULTS), ...pre, prices, optionalItems: { ...state.p.optionalItems } };
     applyClimateDefaults(pre.climate, pre);
     syncForm();
     refresh();
@@ -1467,6 +1510,14 @@ function init() {
     if (kind && kind !== 'cancel') exportAs(kind);
   });
   $('#drawDlgClose').addEventListener('click', () => $('#drawDlg').close());
+  $('#quoteForm').addEventListener('submit', saveQuotes);
+  $('#quoteCancel').addEventListener('click', () => $('#quoteDlg').close());
+  $('#drawSheet').innerHTML = SHEETS.map(s => `<option value="${s.key}">${s.title}</option>`).join('');
+  $('#drawSheet').addEventListener('change', e => showSheet(e.target.value));
+  $('#drawZoomOut').addEventListener('click', () => zoomSheet(zoomIndex - 1));
+  $('#drawZoomIn').addEventListener('click', () => zoomSheet(zoomIndex + 1));
+  $('#drawFit').addEventListener('click', () => zoomSheet(0));
+  $('#drawDlgSave').addEventListener('click', () => exportAs('svg-' + $('#drawSheet').value));
   $('#drawDlg').addEventListener('click', (e) => { if (e.target.id === 'drawDlg') $('#drawDlg').close(); });
   $('#btnPrint').addEventListener('click', () => {
     flushParamChange();

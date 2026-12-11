@@ -96,33 +96,85 @@ try {
   assert.ok(await page.evaluate(previous => previous === __kang.scene3d.groups.slab, slab), '改价应复用现有模型');
   await slab.dispose();
 
+  const enterPrice = async (key, value) => {
+    const selector = '#quoteFields [data-price="' + key + '"]';
+    await page.$eval(selector, el => el.select());
+    await page.keyboard.type(String(value));
+  };
+  await click('[data-tab=bom]');
+  await check(() => __kang.state.r.cost.unquoted === 2, '默认方案列出待报价的两扇门');
+  await click('#editQuotes');
+  await enterPrice('transport', 99);
+  await click('#quoteCancel');
+  await check(() => __kang.state.r.cost.transport === 0, '取消报价应保留原预算');
+  await click('#editQuotes');
+  for (const [key, price] of [['transport', 125.55], ['brick', 1.83], ['stoveDoor', 66], ['ashDoor', 0]]) await enterPrice(key, price);
+  await click('#quoteFields [data-include=summerMat]');
+  await click('#quoteForm button[type=submit]');
+  await check(() => __kang.state.r.cost.unquoted === 0 && __kang.state.r.cost.transport === 125.55 &&
+    __kang.state.p.optionalItems.summerMat === false && __kang.state.p.prices.brick === 1.83, '应用本地报价');
+  await page.select('#preset', 'elder');
+  await check(() => __kang.state.r.cost.unquoted === 1 && __kang.state.r.bom.some(i => i.key === 'ventCover' && i.qty === 2), '架空层配件');
+  await page.select('#preset', 'outdoor');
+  await check(() => __kang.state.r.bom.some(i => i.key === 'shelter') && __kang.state.p.prices.brick === 1.83, '切换预设沿用报价');
+  await page.reload();
+  await page.waitForFunction(() => window.__kang?.state.r.cost.transport === 125.55);
+  await check(() => __kang.state.r.cost.unquoted === 0 && __kang.state.p.optionalItems.summerMat === false, '报价与选购状态持久化');
+
   // 捕获真实浏览器下载，再打开同一弹窗按 Esc，确认不会重复提交。
   const cdp = await page.createCDPSession();
   await cdp.send('Browser.setDownloadBehavior', {behavior: 'allowAndName', downloadPath: downloads, eventsEnabled: true});
   const started = [];
   cdp.on('Browser.downloadWillBegin', e => started.push(e));
-  const completed = new Promise(resolve => {
-    cdp.on('Browser.downloadProgress', e => { if (e.state === 'completed') resolve(e.guid); });
+  const nextFile = () => new Promise((resolve, reject) => {
+    const handler = e => {
+      if (e.state !== 'completed') return;
+      clearTimeout(timer);
+      cdp.off('Browser.downloadProgress', handler);
+      resolve(readFile(join(downloads, e.guid), 'utf8'));
+    };
+    const timer = setTimeout(() => {
+      cdp.off('Browser.downloadProgress', handler);
+      reject(new Error('导出超时'));
+    }, 20000);
+    cdp.on('Browser.downloadProgress', handler);
   });
+  const jsonFile = nextFile();
   await click('#btnExport');
   await click('#exportDlg [value=json]');
-  const guid = await Promise.race([completed, new Promise((_, reject) => {
-    setTimeout(() => reject(new Error('导出超时')), 15000).unref();
-  })]);
-  const data = JSON.parse(await readFile(join(downloads, guid), 'utf8'));
-  assert.equal(data.params.roomL, 4.2);
+  const data = JSON.parse(await jsonFile);
+  assert.equal(data.params.stovePos, 'out');
   assert.equal(data.cost, await page.evaluate(() => __kang.state.r.cost.total));
+  assert.equal(data.budget.total, data.cost);
+  assert.equal(data.budget.transport, 125.55);
   await click('#btnExport');
   await page.keyboard.press('Escape');
+  await click('[data-tab=bom]');
+  const csvFile = nextFile();
+  await click('#saveEstimate');
+  const csv = await csvFile;
+  assert.ok(csv.includes('"预算合计","","","","","' + data.cost.toFixed(2) + '"'));
+  assert.ok(csv.includes('"0.00","未选购"'));
+  assert.equal(started.length, 2);
   await click('[data-tab=draw]');
   await click('#drawPlan');
   await check(() => document.querySelector('#drawDlg').open && document.querySelector('#drawDlgBody svg'), '图纸弹窗');
+  await page.select('#drawSheet', 'axon');
+  await click('#drawZoomIn');
+  await check(() => document.querySelector('#drawZoom').textContent === '150%' &&
+    document.querySelector('#drawDlgBody').scrollWidth > document.querySelector('#drawDlgBody').clientWidth, '图纸放大与平移范围');
+  await click('#drawFit');
+  const svgFile = nextFile();
+  await click('#drawDlgSave');
+  const svg = await svgFile;
+  assert.ok(svg.includes('炕体构造分层轴测图') && svg.includes('<polygon'));
   await click('#drawDlgClose');
-  assert.equal(started.length, 1);
+  assert.equal(started.length, 3);
   await page.evaluate(() => { window.print = () => { document.body.dataset.printed = 'yes'; }; });
   await click('#btnPrint');
-  await check(() => document.body.dataset.printed === 'yes' && document.querySelectorAll('#printable .p-page').length === 22, '打印内容');
-  console.log('通过：数字输入、刷新恢复、JSON 下载及取消、图纸放大和打印内容');
+  await check(() => document.body.dataset.printed === 'yes' && document.querySelectorAll('#printable .print-sheet svg').length === 4 &&
+    document.querySelector('#printable .estimate-table .total .num').textContent === __kang.state.r.cost.total.toFixed(2), '打印图纸和预算');
+  console.log('通过：报价、选购、刷新、分项汇总、真实 JSON/CSV/SVG 下载、图纸缩放与打印');
 
   await page.goto(url + '#tab=unknown&step=bad&season=summer&heat=1');
   await page.waitForFunction(() => window.__kang?.scene3d.state.season === 'summer');
@@ -137,6 +189,11 @@ try {
   assert.equal(await page.$eval(roomInput, el => el.getBoundingClientRect().height), 0);
   await page.tap('#seasonSel [data-season=winter]');
   await check(() => __kang.scene3d.state.season === 'winter', '触屏切换季节');
+  await page.tap('[data-tab=draw]');
+  await page.tap('#drawPlan');
+  await page.tap('#drawZoomIn');
+  await check(() => document.querySelector('#drawDlgBody').scrollWidth > document.querySelector('#drawDlgBody').clientWidth &&
+    document.querySelector('#drawDlg').getBoundingClientRect().width <= innerWidth, '手机图纸可放大且弹窗在视口内');
   assert.deepEqual(errors, []);
   console.log('通过：异常链接、手机首屏、触控参数和季节切换；无浏览器错误');
 } finally {
