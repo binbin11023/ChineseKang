@@ -202,6 +202,8 @@ ChineseKang/
 
 `test/shot.mjs` 和 `test/svgshot.mjs` 是可选的截图调试工具。使用时先执行 `npm i --no-save puppeteer-core`，并按本机环境调整脚本中的 Chrome 路径和截图目录。
 
+本地服务启动后，使用相同的可选依赖运行 `node test/ui.mjs`，可在独立浏览器会话中复测桌面交互和手机触控布局。使用其他端口时在命令末尾传入服务网址。浏览器安装在自定义位置时，通过环境变量 `CHROME_PATH` 指定可执行文件。
+
 ---
 
 ## 常见问题

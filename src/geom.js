@@ -207,6 +207,8 @@ export const FUELS = {
   charcoal: { name: '机制木炭', hv: 30.0, vg: 6.6, pot: 0.30, stove: 0.12, ash: 0.03, note: '热值最高、几乎无烟，城镇家庭方便使用，但价格较高。' },
 };
 
+export const FUEL_PRICES = { wood: 0.5, coal: 0.9, charcoal: 2.2 };
+
 export const FINISH = {
   tile: { name: '铺地砖（600×600）', price: 22, unit: 'm²' },
   vinyl: { name: '地板革 / 炕革', price: 18, unit: 'm²' },

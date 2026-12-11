@@ -44,6 +44,7 @@
     <div class="pane-head">
       <h2>参数</h2>
       <span class="hint">改任意一项，模型与清单实时更新</span>
+      <button id="paramsToggle" class="ghost" aria-controls="formRoot geomWarn" aria-expanded="false">展开参数</button>
     </div>
     <div id="formRoot"></div>
     <div class="warnbox" id="geomWarn"></div>
@@ -159,7 +160,7 @@
     <h3>导出设计</h3>
     <p class="dlg-sub">导出内容可直接交给施工队。</p>
     <div class="dlg-list">
-      <button value="json" class="dlg-btn"><b>设计参数（JSON）</b><span>可保存、可重新导入</span></button>
+      <button value="json" class="dlg-btn"><b>设计参数（JSON）</b><span>保存当前参数、尺寸和估算总价</span></button>
       <button value="csv" class="dlg-btn"><b>材料清单（CSV）</b><span>可用 Excel 打开</span></button>
       <button value="svg-plan" class="dlg-btn"><b>平面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-a" class="dlg-btn"><b>纵剖面图（SVG）</b><span>矢量图，可打印</span></button>

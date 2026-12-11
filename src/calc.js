@@ -1,5 +1,5 @@
 // 工程计算模块：热负荷、燃烧与烟气、炕体吸热、抽力、24 小时动态模拟、材料清单与造价
-import { FUELS, FINISH, BRICK_VOL, CLIMATES } from './geom.js';
+import { FUELS, FUEL_PRICES, FINISH, BRICK_VOL, CLIMATES } from './geom.js';
 
 const CP_GAS = 1100;      // 烟气定压比热 J/(kg·K)
 const RHO_STD = 1.293;    // 标准状态空气/烟气密度 kg/m³
@@ -148,7 +148,7 @@ export function compute(p, g) {
   const E_give_day = p.feedKg * p.burns * fuel.hv * roomFrac;      // MJ/天
   const kgNeedDay = E_need_day / (fuel.hv * roomFrac);
   const heatDays = heatDaysOf(p);
-  const fuelPrice = p.prices.fuelPrice ?? { wood: 0.5, coal: 0.9, charcoal: 2.2 }[p.fuel];
+  const fuelPrice = p.prices.fuelPrice ?? FUEL_PRICES[p.fuel];
   const seasonFuelCost = kgNeedDay * heatDays * fuelPrice;
   const elecCost = 1.5 * 10 * 0.62 * heatDays;                     // 1.5kW 电暖器 每天 10h
   res.econ = { E_need_day, E_give_day, kgNeedDay, kgGiveDay: p.feedKg * p.burns, roomFrac,

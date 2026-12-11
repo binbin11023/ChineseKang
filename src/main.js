@@ -1,9 +1,9 @@
 // 主程序：参数表单、实时计算、三维联动、结果面板、导出与打印
-import { DEFAULTS, DEFAULT_PRICES, derive, FLUE_TYPES, KANG_TYPES, FUELS, FINISH, STOVE_POS, CLIMATES, SEASONS } from './geom.js';
+import { DEFAULTS, DEFAULT_PRICES, derive, FLUE_TYPES, KANG_TYPES, FUELS, FUEL_PRICES, FINISH, STOVE_POS, CLIMATES, SEASONS } from './geom.js';
 import { compute, matchFuel, ENVELOPE, r1, r2, r3 } from './calc.js';
 import { KangScene, HEAT_RANGE } from './scene.js';
 import { planSVG, sectionASVG, sectionBSVG } from './draw.js';
-import { STEPS, PHASES, resolveStep, BUILD_LAYERS, LAYER_CN, buildLayersUpTo, buildNewNames } from './steps.js';
+import { STEPS, resolveStep, BUILD_LAYERS, buildLayersUpTo, buildNewNames } from './steps.js';
 import { heatLegendCanvas } from './textures.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -99,6 +99,8 @@ const SCHEMA = [
   },
 ];
 
+const FIELDS = new Map(SCHEMA.flatMap(group => group.items.map(item => [item.k, item])));
+
 const PRESETS = {
   std: {},
   outdoor: { stovePos: 'out', autoKang: true, feedKg: 12 },
@@ -126,7 +128,6 @@ const state = {
   tab: 'overview',
   step: -1,
   done: new Set(),
-  heatT: 1,
   season: 'winter',
   build: { on: false, playing: false, timer: null },
 };
@@ -135,9 +136,9 @@ function loadStore() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (s && s.p) {
-      state.p = { ...structuredClone(DEFAULTS), ...s.p, prices: { ...DEFAULT_PRICES, ...(s.p.prices || {}) } };
-      state.done = new Set(s.done || []);
-      if (s.season) state.season = s.season;
+      applyParams(s.p);
+      if (Array.isArray(s.done)) state.done = new Set(s.done);
+      if (Object.hasOwn(SEASONS, s.season)) state.season = s.season;
     }
   } catch { /* 忽略 */ }
 }
@@ -145,13 +146,37 @@ function saveStore() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify({ p: state.p, done: [...state.done], season: state.season })); } catch { /* 忽略 */ }
 }
 
-const getP = (k) => k.split('.').reduce((o, x) => o[x], state.p);
+const getP = (k) => k === 'prices.fuelPrice'
+  ? state.p.prices.fuelPrice ?? FUEL_PRICES[state.p.fuel]
+  : k.split('.').reduce((o, x) => o[x], state.p);
 const setP = (k, v) => {
   const parts = k.split('.');
   let o = state.p;
   for (let i = 0; i < parts.length - 1; i++) o = o[parts[i]];
   o[parts[parts.length - 1]] = v;
 };
+
+// 旧存档和分享链接都按表单支持的字段逐项读取，个别失效值保留当前设置。
+function applyParams(params) {
+  if (!params || typeof params !== 'object') return;
+  for (const [key, field] of FIELDS) {
+    const value = key.startsWith('prices.') ? params.prices?.[key.slice(7)] : params[key];
+    if (field.type === 'select' && field.options.some(([v]) => v === value)) setP(key, value);
+    if (field.type === 'check' && typeof value === 'boolean') setP(key, value);
+    if (!field.type && Number.isFinite(value)) {
+      const scale = field.scale || 1;
+      const bounded = Math.max(field.min, Math.min(field.max, value / scale));
+      setP(key, (key === 'burns' ? Math.round(bounded) : bounded) * scale);
+    }
+  }
+  for (const key of ['finishT', 'partT']) {
+    if (Number.isFinite(params[key]) && params[key] > 0) setP(key, params[key]);
+  }
+  for (const key of Object.keys(DEFAULT_PRICES)) {
+    if (!FIELDS.has('prices.' + key) && Number.isFinite(params.prices?.[key]) && params.prices[key] >= 0)
+      state.p.prices[key] = params.prices[key];
+  }
+}
 
 // ================= 表单 =================
 function buildForm() {
@@ -183,6 +208,7 @@ function buildForm() {
       } else if (it.type === 'button') {
         row.innerHTML = `<button class="ghost" style="width:100%">${it.text}</button>`;
         row.querySelector('button').addEventListener('click', () => {
+          flushParamChange();
           const kg = matchFuel(state.p, state.g, state.r);
           setP('feedKg', kg);
           syncForm();
@@ -199,10 +225,10 @@ function buildForm() {
         const rg = row.querySelector('input[type=range]'), nb = row.querySelector('input[type=number]');
         rg.value = val; nb.value = val;
         const apply = (raw) => {
-          let v = parseFloat(raw);
-          if (Number.isNaN(v)) return;
-          v = Math.max(it.min, Math.min(it.max, v));
-          rg.value = v; nb.value = v;
+          if (raw === '' || !Number.isFinite(Number(raw))) { nb.value = getP(it.k) / sc; return; }
+          rg.value = raw;
+          const v = rg.valueAsNumber;
+          nb.value = rg.value;
           setP(it.k, v * sc);
           onParamChange(it.k);
         };
@@ -240,7 +266,7 @@ function syncForm() {
   for (const row of $$('.frow')) {
     const k = row.dataset.key;
     if (!k) continue;
-    const it = SCHEMA.flatMap((g) => g.items).find((x) => x.k === k);
+    const it = FIELDS.get(k);
     if (!it) continue;
     if (it.type === 'select') row.querySelector('select').value = getP(k);
     else if (it.type === 'check') row.querySelector('input').checked = !!getP(k);
@@ -257,6 +283,7 @@ function syncForm() {
 // ================= 计算与渲染 =================
 let scene3d = null;
 let refreshTimer = null;
+let geometryDirty = false;
 
 // 切换气候区时带入该区典型设计温度（已显式指定的参数不覆盖）
 function applyClimateDefaults(climateKey, explicit = {}) {
@@ -283,23 +310,36 @@ function onParamChange(key) {
   if (key === 'fuel') {
     const def = { wood: [10, 3], coal: [7, 3.5], charcoal: [4.5, 3.5] }[state.p.fuel];
     state.p.feedKg = def[0]; state.p.burnH = def[1];
-    state.p.prices.fuelPrice = { wood: 0.5, coal: 0.9, charcoal: 2.2 }[state.p.fuel];
+    state.p.prices.fuelPrice = FUEL_PRICES[state.p.fuel];
     syncForm();
   }
   if (key === 'autoKang') applyDeps();
   updateNotes();
   clearTimeout(refreshTimer);
-  refreshTimer = setTimeout(refresh, 90);
+  geometryDirty ||= !key.startsWith('prices.');
+  refreshTimer = setTimeout(flushParamChange, 90);
 }
 
-function refresh() {
-  state.g = derive(state.p);
+function flushParamChange() {
+  if (refreshTimer !== null) refresh(geometryDirty);
+}
+
+function refresh(rebuild = true) {
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
+  geometryDirty = false;
+  if (rebuild) state.g = derive(state.p);
   state.r = compute(state.p, state.g);
   saveStore();
-  if (scene3d) scene3d.build(state.p, state.g);
+  if (rebuild) {
+    scene3d.build(state.p, state.g);
+    applyCut();
+    if (state.build.on) gotoBuildStep(state.step, true);
+    else if (state.step >= 0) focusTeachingStep(resolveStep(STEPS[state.step], state.p));
+  }
   renderWarnings();
   renderTab();
-  updateCanvasNote();
+  syncSceneControls();
 }
 
 function renderWarnings() {
@@ -309,13 +349,14 @@ function renderWarnings() {
 
 function updateCanvasNote() {
   const { p, g } = state;
-  const S = SEASONS[state.season];
-  const seasonTxt = state.season === 'winter'
-    ? '冬季 · 点火中'
+  const {season, fire} = scene3d.state;
+  const S = SEASONS[season];
+  const seasonTxt = season === 'winter'
+    ? `冬季 · ${fire ? '点火中' : '已熄火'}`
     : `${S.name.split(' · ')[0]} · 停火（蓝色为炕洞通风气流）`;
   $('#canvasNote').innerHTML = `当前方案：<b>${FLUE_TYPES[p.flueType].name}</b> · ${KANG_TYPES[p.type].name} · ${g.stoveOut ? '室外灶' : '室内灶'} · ${CLIMATES[p.climate].name}<br>
     烟道 ${g.nCh} 条 × ${(g.chW * 1000).toFixed(0)}mm，烟囱在${g.chimOutside ? '墙外' : g.chimLeft ? '左' : '右'}端<br>
-    <b>${seasonTxt}</b>　鼠标左键拖动旋转 · 滚轮缩放 · 右键平移`;
+    <b>${seasonTxt}</b>　${matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '鼠标左键拖动旋转 · 滚轮缩放 · 右键平移'}`;
 }
 
 // ================= 右侧面板 =================
@@ -623,14 +664,14 @@ function tabSteps() {
   </div>
   <div class="card">
     <h3>全部步骤</h3>
-    ${STEPS.map((s, i) => `<div class="stepcard ${i === cur ? 'active' : ''} ${state.done.has(s.id) ? 'done' : ''}" data-step="${i}">
-      <div class="sh">
+    ${STEPS.map((s, i) => `<button class="stepcard ${i === cur ? 'active' : ''} ${state.done.has(s.id) ? 'done' : ''}" data-step="${i}">
+      <span class="sh">
         <span class="no">${state.done.has(s.id) ? '✓' : i + 1}</span>
         <span class="st">${s.title}</span>
         <span class="ph">${s.phase}</span>
         <span class="sd">${s.dur}</span>
-      </div>
-    </div>`).join('')}
+      </span>
+    </button>`).join('')}
   </div>`;
 }
 
@@ -656,6 +697,7 @@ function bindStepEvents() {
       const i = +c.dataset.step;
       if (state.build.on) { setBuildPlaying(false); gotoBuildStep(i); }
       else gotoStep(i);
+      $('.stepdetail')?.scrollIntoView({ block: 'start' });
     });
   }
   const d = $('#stepDone');
@@ -675,12 +717,12 @@ const SEASON_ICON = { winter: '❄️', spring: '🌱', summer: '☀️', autumn
 
 function tabSeason() {
   const { p, g } = state;
-  const cur = state.season;
+  const cur = scene3d.state.season;
   const S = SEASONS[cur];
   const clim = CLIMATES[p.climate];
   const nav = SEASON_ORDER.map((k) => {
     const s = SEASONS[k];
-    return `<button class="seasonbtn ${k === cur ? 'active' : ''}" data-season="${k}" style="--sc:${s.color}">
+    return `<button class="seasonbtn ${k === cur ? 'active' : ''}" data-season="${k}" ${state.build.on ? 'disabled' : ''} style="--sc:${s.color}">
       <span class="si">${SEASON_ICON[k]}</span><span class="sn">${s.name.split(' · ')[0]}</span><span class="st">${s.tag}</span>
     </button>`;
   }).join('');
@@ -761,17 +803,12 @@ function bindSeasonEvents() {
 }
 
 function setSeason(k) {
-  if (!SEASONS[k]) return;
+  if (!Object.hasOwn(SEASONS, k) || state.build.on) return;
   state.season = k;
   saveStore();
-  const burning = k === 'winter';
-  if (scene3d) scene3d.setState({ season: k, fire: burning, heat: burning && $('#btnHeat')?.classList.contains('on') });
-  for (const b of $$('#seasonSel .tbtn')) b.classList.toggle('active', b.dataset.season === k);
-  const fireBtn = $('#btnFire'), heatBtn = $('#btnHeat'), playBtn = $('#btnHeatPlay');
-  if (fireBtn) fireBtn.classList.toggle('on', burning);
-  if (heatBtn) { heatBtn.classList.toggle('on', burning); $('#heatLegend').hidden = !burning; }
-  if (playBtn) playBtn.disabled = !burning;
-  updateCanvasNote();
+  scene3d.setState({ season: k, fire: k === 'winter', heat: k === 'winter' && scene3d.state.heat });
+  if (beforeLesson) Object.assign(beforeLesson.effects, { season: k, fire: k === 'winter', heat: scene3d.state.heat });
+  syncSceneControls();
   if (state.tab === 'season') renderTab();
 }
 function tabLocal() {
@@ -862,166 +899,213 @@ const LAYERS = [
 
 function buildLayerChips() {
   const el = $('#layerChips');
-  el.innerHTML = '';
-  for (const [k, name] of LAYERS) {
-    const c = document.createElement('span');
-    c.className = 'chip on';
-    c.textContent = name;
-    c.dataset.layer = k;
-    c.addEventListener('click', () => {
-      if (!scene3d) return;
-      const on = !scene3d.getLayerVisible(k);
-      scene3d.setLayerVisible(k, on);
-      if (k === 'furniture') scene3d.setState({ furniture: on });
-      c.className = 'chip ' + (on ? 'on' : 'off');
+  for (const [key, name] of [...LAYERS, ['chimL', '烟囱'], ['chimR', '烟囱'], ['base', '架空底板']]) {
+    const chip = document.createElement('button');
+    chip.className = 'chip';
+    chip.textContent = name;
+    chip.dataset.layer = key;
+    chip.addEventListener('click', () => {
+      scene3d.setLayerVisible(key, !scene3d.getLayerVisible(key));
+      syncChips();
     });
-    el.appendChild(c);
-  }
-  for (const k of ['chimL', 'chimR', 'base']) {
-    const c = document.createElement('span');
-    c.className = 'chip on';
-    c.textContent = k === 'base' ? '架空底板' : '烟囱';
-    c.dataset.layer = k;
-    c.addEventListener('click', () => {
-      if (!scene3d) return;
-      const on = !scene3d.getLayerVisible(k);
-      scene3d.setLayerVisible(k, on);
-      c.className = 'chip ' + (on ? 'on' : 'off');
-    });
-    el.appendChild(c);
+    el.appendChild(chip);
   }
 }
 
 function syncChips() {
-  if (!scene3d) return;
-  for (const c of $$('#layerChips .chip')) {
-    const on = scene3d.getLayerVisible(c.dataset.layer);
-    c.className = 'chip ' + (on ? 'on' : 'off');
+  for (const chip of $$('#layerChips .chip')) {
+    const key = chip.dataset.layer;
+    const on = scene3d.getLayerVisible(key);
+    chip.hidden = !scene3d.groups[key];
+    chip.disabled = !scene3d.layerAvailable(key);
+    chip.className = 'chip ' + (on ? 'on' : 'off');
+    chip.setAttribute('aria-pressed', on);
   }
+}
+
+let explodeFrame = 0;
+let heatFrame = 0;
+
+function syncExplosion() {
+  const {explode, labels} = scene3d.state;
+  const percent = Math.round(explode * 100);
+  $('#explode').value = percent;
+  $('#explodeOut').textContent = percent + '%';
+  const forced = explode > 0.12;
+  const button = $('#btnLabels');
+  button.classList.toggle('on', labels || forced);
+  button.setAttribute('aria-pressed', labels || forced);
+  button.disabled = forced;
+  button.title = forced ? '展开视图自动显示标注' : '';
+}
+
+function syncSceneControls() {
+  const s = scene3d.state;
+  const heating = s.season === 'winter' && (!state.build.on || state.step >= DRY_IDX);
+  for (const b of $$('#seasonSel button')) {
+    b.classList.toggle('active', b.dataset.season === s.season);
+    b.setAttribute('aria-pressed', b.dataset.season === s.season);
+    b.disabled = state.build.on;
+  }
+  for (const [id, key] of [['#btnFire', 'fire'], ['#btnHeat', 'heat'], ['#btnNight', 'night'], ['#btnXray', 'xray']]) {
+    $(id).classList.toggle('on', s[key]);
+    $(id).setAttribute('aria-pressed', s[key]);
+  }
+  $('#btnFire').disabled = !heating;
+  $('#btnHeat').disabled = !heating;
+  $('#heatLegend').hidden = !s.heat;
+  $('#btnHeatPlay').disabled = !s.heat;
+  if (s.heat) updateHeatNow();
+  else cancelAnimationFrame(heatFrame);
+  syncExplosion();
+  syncChips();
+  updateCanvasNote();
+}
+
+function selectView(name, instant = false) {
+  scene3d.setView(name, instant);
+  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === name);
+}
+
+function applyCut() {
+  const axis = $('#cutAxis').value;
+  const size = axis === 'x' ? state.p.roomL : state.p.roomW;
+  scene3d.setClip($('#cutOn').checked, axis, $('#cutPos').valueAsNumber / 100 * size);
 }
 
 function bindToolbar() {
   for (const b of $$('[data-view]')) {
-    b.addEventListener('click', () => {
-      $$('[data-view]').forEach((x) => x.classList.remove('active'));
-      b.classList.add('active');
-      scene3d.setView(b.dataset.view);
-    });
+    b.addEventListener('click', () => selectView(b.dataset.view));
   }
   const ex = $('#explode');
   ex.addEventListener('input', () => {
-    scene3d.setState({ explode: ex.value / 100 });
-    $('#explodeOut').textContent = ex.value + '%';
-    if (+ex.value > 12) $('#btnLabels').classList.add('on');
-    else $('#btnLabels').classList.remove('on');
+    cancelAnimationFrame(explodeFrame);
+    scene3d.setState({ explode: ex.valueAsNumber / 100 });
+    syncExplosion();
   });
   $('#btnExplodeAnim').addEventListener('click', () => {
-    const from = +ex.value, to = from > 50 ? 0 : 100;
-    if (to === 100) scene3d.setView('explode');
-    else scene3d.setView('iso');
+    cancelAnimationFrame(explodeFrame);
+    const from = scene3d.state.explode, to = from > 0.5 ? 0 : 1;
+    selectView(to ? 'explode' : 'iso');
     const t0 = performance.now();
     const step = (now) => {
       const k = Math.min(1, (now - t0) / 1400);
-      const v = from + (to - from) * (1 - Math.pow(1 - k, 3));
-      ex.value = v;
-      ex.dispatchEvent(new Event('input'));
-      if (k < 1) requestAnimationFrame(step);
+      scene3d.setState({ explode: from + (to - from) * (1 - Math.pow(1 - k, 3)) });
+      syncExplosion();
+      if (k < 1) explodeFrame = requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
+    explodeFrame = requestAnimationFrame(step);
   });
 
-  const cutOn = $('#cutOn'), cutAxis = $('#cutAxis'), cutPos = $('#cutPos');
-  const applyCut = () => {
-    const p = state.p;
-    const max = cutAxis.value === 'x' ? p.roomL : p.roomW;
-    scene3d.setClip(cutOn.checked, cutAxis.value, cutPos.value / 100 * max);
-  };
-  cutOn.addEventListener('change', applyCut);
-  cutAxis.addEventListener('change', applyCut);
-  cutPos.addEventListener('input', applyCut);
+  $('#cutOn').addEventListener('change', applyCut);
+  $('#cutAxis').addEventListener('change', applyCut);
+  $('#cutPos').addEventListener('input', applyCut);
 
-  const toggle = (id, key, onText) => {
-    const b = $(id);
-    b.addEventListener('click', () => {
-      const on = !b.classList.contains('on');
-      b.classList.toggle('on', on);
-      scene3d.setState({ [key]: on });
-      if (onText) onText(on);
-      syncChips();
+  for (const [id, key] of [['#btnFire', 'fire'], ['#btnXray', 'xray'], ['#btnLabels', 'labels'], ['#btnNight', 'night'], ['#btnHeat', 'heat']]) {
+    $(id).addEventListener('click', () => {
+      const patch = { [key]: !scene3d.state[key] };
+      if (key === 'heat') patch.heatT = 1;
+      scene3d.setState(patch);
+      syncSceneControls();
     });
-  };
-  toggle('#btnFire', 'fire');
-  toggle('#btnXray', 'xray');
-  toggle('#btnLabels', 'labels');
-  toggle('#btnNight', 'night');
-  toggle('#btnHeat', 'heat', (on) => {
-    $('#heatLegend').hidden = !on;
-    $('#btnHeatPlay').disabled = !on;
-    if (on) { state.heatT = 1; scene3d.setState({ heatT: 1 }); updateHeatNow(); }
-  });
-
+  }
   for (const b of $$('#seasonSel .tbtn')) {
     b.addEventListener('click', () => setSeason(b.dataset.season));
   }
 
   $('#btnHeatPlay').addEventListener('click', () => {
+    cancelAnimationFrame(heatFrame);
     const t0 = performance.now();
-    const dur = 7000;
     const step = (now) => {
-      const k = Math.min(1, (now - t0) / dur);
-      state.heatT = k;
+      const k = Math.min(1, (now - t0) / 7000);
       scene3d.setState({ heatT: k });
       updateHeatNow();
-      if (k < 1 && scene3d.state.heat) requestAnimationFrame(step);
+      if (k < 1) heatFrame = requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
+    heatFrame = requestAnimationFrame(step);
   });
 
   $('#stepPrev').addEventListener('click', () => gotoStep(state.step - 1));
-  $('#stepNext').addEventListener('click', () => gotoStep(state.step + 1));
+  $('#stepNext').addEventListener('click', () => gotoStep(state.step === STEPS.length - 1 ? -1 : state.step + 1));
   $('#stepExit').addEventListener('click', () => gotoStep(-1));
 }
 
 function updateHeatNow() {
   const { p, r } = state;
-  const now = p.indoorT + (r.sim.statK.avg - p.indoorT) * state.heatT;
-  $('#heatNow').textContent = `炕面均温 ${r1(now)}℃（${state.heatT >= 1 ? '稳定' : '升温 ' + Math.round(state.heatT * 100) + '%'}）`;
+  const {heatT} = scene3d.state;
+  const now = p.indoorT + (r.sim.statK.avg - p.indoorT) * heatT;
+  $('#heatNow').textContent = `炕面均温 ${r1(now)}℃（${heatT >= 1 ? '稳定' : '升温 ' + Math.round(heatT * 100) + '%'}）`;
 }
 
 // ================= 步骤教学 =================
+let beforeLesson = null;
+const LESSON_SEASONS = { sleep: 'winter', sealoff: 'spring', summer: 'summer', reopen: 'autumn' };
+
+function beginLesson() {
+  cancelAnimationFrame(explodeFrame);
+  if (beforeLesson) return;
+  beforeLesson = {
+    effects: { ...scene3d.state },
+    layers: new Set(scene3d.hiddenLayers),
+    view: scene3d._lastView,
+    position: scene3d.camera.position.toArray(),
+    target: scene3d.controls.target.toArray(),
+  };
+}
+
+function endLesson() {
+  cancelAnimationFrame(explodeFrame);
+  scene3d.clearStep();
+  if (beforeLesson) {
+    scene3d.hiddenLayers = beforeLesson.layers;
+    scene3d.setState(beforeLesson.effects);
+    selectView(beforeLesson.view);
+    scene3d.focus(beforeLesson.position, beforeLesson.target);
+    beforeLesson = null;
+  }
+  state.step = -1;
+  syncSceneControls();
+}
+
+function focusTeachingStep(s) {
+  const season = LESSON_SEASONS[s.id] || state.season;
+  const view = lessonView(s);
+  scene3d.setState({ season, fire: season === 'winter' && s.id !== 'sleep', heat: season === 'winter' && scene3d.state.heat });
+  scene3d.focusStep({ ...s, view, highlight: highlightedLayers(s) });
+  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === view.cam);
+  $('#stepTitle').textContent = `${s.title} · ${s.dur}`;
+}
+
+function highlightedLayers(s) {
+  return (s.highlight || []).map(h => typeof h === 'function' ? h(state.g) : h);
+}
+
+function lessonView(s) {
+  const view = { ...s.view };
+  for (const k of ['pos', 'tgt']) if (typeof view[k] === 'function') view[k] = view[k](state.p, state.g);
+  return view;
+}
+
 function gotoStep(i) {
+  if (!Number.isInteger(i) || i < -1 || i >= STEPS.length) return;
   if (state.build.on) { gotoBuildStep(i); return; }
-  if (i < -1 || i >= STEPS.length) return;
-  state.step = i;
   const bar = $('#stepBar');
   if (i < 0) {
     bar.hidden = true;
-    scene3d.clearStep();
-    scene3d.setState({ explode: 0, xray: false });
-    for (const n of Object.keys(scene3d.groups)) scene3d.setLayerVisible(n, true);
-    $('#explode').value = 0; $('#explodeOut').textContent = '0%';
-    $('#btnXray').classList.remove('on');
-    syncChips();
+    endLesson();
     if (state.tab === 'steps') renderTab();
     return;
   }
+  beginLesson();
+  state.step = i;
   const s = resolveStep(STEPS[i], state.p);
   bar.hidden = false;
   $('#stepNo').textContent = `第 ${i + 1}/${STEPS.length} 步`;
-  $('#stepTitle').textContent = `${s.title} · ${s.dur}`;
   $('#stepPrev').disabled = i === 0;
   $('#stepNext').textContent = i === STEPS.length - 1 ? '完成' : '下一步 →';
 
-  const hl = (s.highlight || []).map((h) => (typeof h === 'function' ? h(state.g) : h));
-  // 视角里的 pos/tgt 允许写成函数（随灶台位置变化）
-  const view = { ...(s.view || {}) };
-  for (const k of ['pos', 'tgt']) if (typeof view[k] === 'function') view[k] = view[k](state.p, state.g);
-  scene3d.focusStep({ ...s, view, highlight: hl });
-  $('#explode').value = (s.view.explode || 0) * 100;
-  $('#explodeOut').textContent = Math.round((s.view.explode || 0) * 100) + '%';
-  $('#btnXray').classList.toggle('on', !!s.view.xray);
-  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === s.view.cam);
-  syncChips();
+  focusTeachingStep(s);
+  syncSceneControls();
   state.tab = 'steps';
   for (const t of $$('#tabs button')) t.classList.toggle('active', t.dataset.tab === 'steps');
   renderTab();
@@ -1032,11 +1116,8 @@ const BUILD_STEP_SECONDS = 5.5;
 const DRY_IDX = STEPS.findIndex((s) => s.id === 'dry');
 
 function startBuild() {
-  stopBuildTimer();
+  beginLesson();
   state.build.on = true;
-  state.build.playing = true;
-  if (state.season !== 'winter') setSeason('winter');
-  scene3d.setBuildMode(true);
   $('#stepBar').hidden = true;
   $('#buildBar').hidden = false;
   $('#btnBuild').classList.add('on');
@@ -1045,7 +1126,9 @@ function startBuild() {
   for (const t of $$('#tabs button')) t.classList.toggle('active', t.dataset.tab === 'steps');
   buildTrack();
   gotoBuildStep(0, true);
-  scheduleBuildNext();
+  setBuildPlaying(true);
+  $('#bbPlay').focus({ preventScroll: true });
+  if (matchMedia('(max-width: 1040px)').matches) $('.canvas-wrap').scrollIntoView({ block: 'start' });
 }
 
 function exitBuild() {
@@ -1056,14 +1139,7 @@ function exitBuild() {
   $('#btnBuild').classList.remove('on');
   $('#btnBuild').textContent = '🧱 从零开始搭建';
   scene3d.setBuildMode(false);
-  scene3d.clearStep();
-  scene3d.setState({ explode: 0, xray: false, fire: true });
-  for (const n of Object.keys(scene3d.groups)) scene3d.setLayerVisible(n, true);
-  $('#explode').value = 0; $('#explodeOut').textContent = '0%';
-  $('#btnXray').classList.remove('on');
-  $('#btnFire').classList.add('on');
-  state.step = -1;
-  syncChips();
+  endLesson();
   renderTab();
   toast('已退出搭建模式');
 }
@@ -1077,16 +1153,16 @@ function scheduleBuildNext() {
   if (!state.build.on || !state.build.playing) return;
   state.build.timer = setTimeout(() => {
     if (!state.build.on || !state.build.playing) return;
-    if (state.step >= STEPS.length - 1) { setBuildPlaying(false); toast('搭建完成 🎉'); return; }
     gotoBuildStep(state.step + 1);
     scheduleBuildNext();
   }, BUILD_STEP_SECONDS * 1000);
 }
 
 function setBuildPlaying(on) {
+  if (on && state.step === STEPS.length - 1) gotoBuildStep(0, true);
   state.build.playing = on;
   const b = $('#bbPlay');
-  if (b) b.textContent = on ? '⏸ 暂停' : '▶ 继续播放';
+  if (b) b.textContent = on ? '⏸ 暂停' : state.step === STEPS.length - 1 ? '▶ 重新播放' : '▶ 继续播放';
   if (on) scheduleBuildNext(); else stopBuildTimer();
 }
 
@@ -1105,6 +1181,8 @@ function buildTrack() {
 function gotoBuildStep(i, instant = false) {
   if (i < 0 || i >= STEPS.length) return;
   const prev = state.step;
+  cancelAnimationFrame(explodeFrame);
+  scene3d.clearStep();
   state.step = i;
   const s = resolveStep(STEPS[i], state.p);
   // 往回退时先清掉后面步骤才有的部件，再按当前步重新砌到位
@@ -1119,23 +1197,14 @@ function gotoBuildStep(i, instant = false) {
   }
 
   // 视角：沿用该步的机位，但不做展开、不隐藏图层（未砌的部件本来就不可见）
-  const view = { ...(s.view || {}) };
-  for (const k of ['pos', 'tgt']) if (typeof view[k] === 'function') view[k] = view[k](state.p, state.g);
-  scene3d.state.explode = 0;
-  scene3d.state.xray = !!view.xray;
-  scene3d.applyState();
+  const view = lessonView(s);
+  const season = LESSON_SEASONS[s.id] || 'winter';
+  const heating = season === 'winter' && i >= DRY_IDX;
+  scene3d.setState({ explode: 0, xray: !!view.xray, season, fire: heating && s.id !== 'sleep', heat: heating && scene3d.state.heat });
   if (view.pos) scene3d.focus(view.pos, view.tgt);
   else scene3d.setView(view.cam || 'iso');
-  const hl = (s.highlight || []).map((h) => (typeof h === 'function' ? h(state.g) : h));
-  scene3d.highlight = new Set(hl);
-
-  // 烘炕之前不点火
-  const fireOn = i >= DRY_IDX;
-  scene3d.setState({ fire: fireOn });
-  $('#btnFire').classList.toggle('on', fireOn);
-  $('#btnXray').classList.toggle('on', !!view.xray);
-  $('#explode').value = 0; $('#explodeOut').textContent = '0%';
-  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === (view.cam || 'iso'));
+  scene3d.highlight = new Set(highlightedLayers(s));
+  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === view.cam);
 
   $('#bbNo').textContent = `第 ${i + 1}/${STEPS.length} 步`;
   $('#bbTitle').textContent = `${s.title} · ${s.dur}`;
@@ -1148,7 +1217,9 @@ function gotoBuildStep(i, instant = false) {
     d.classList.toggle('done', k < i);
     d.classList.toggle('cur', k === i);
   }
-  syncChips();
+  if (i === STEPS.length - 1) setBuildPlaying(false);
+  else if (!state.build.playing) $('#bbPlay').textContent = '▶ 继续播放';
+  syncSceneControls();
   if (state.tab === 'steps') renderTab();
 }
 
@@ -1175,6 +1246,7 @@ function download(name, data, mime) {
 }
 
 function exportAs(kind) {
+  flushParamChange();
   const { p, g, r } = state;
   const stamp = new Date().toISOString().slice(0, 10);
   if (kind === 'json') {
@@ -1295,53 +1367,49 @@ function buildPrintable() {
 
 // ================= URL 哈希深链 =================
 function applyHash() {
-  const q = new URLSearchParams(location.hash.replace(/^#/, ''));
-  if (!q.toString()) return;
-  // #p={"stovePos":"out","feedKg":12} —— 直接带入设计参数
+  const q = new URLSearchParams(location.hash.slice(1));
+  if (!q.size) return;
   if (q.has('p')) {
     try {
-      const o = JSON.parse(q.get('p'));
-      state.p = { ...state.p, ...o, prices: { ...state.p.prices, ...(o.prices || {}) } };
-      applyClimateDefaults(o.climate, o);
+      const params = JSON.parse(q.get('p'));
+      applyParams(params);
+      if (Object.hasOwn(CLIMATES, params?.climate)) applyClimateDefaults(params.climate, params);
       syncForm();
       refresh();
-    } catch { /* 忽略 */ }
+    } catch { /* 忽略无效 JSON */ }
   }
   if (q.has('tab')) {
-    state.tab = q.get('tab');
-    for (const t of $$('#tabs button')) t.classList.toggle('active', t.dataset.tab === state.tab);
+    const tab = $$('#tabs button').find(t => t.dataset.tab === q.get('tab'));
+    if (tab) tab.click();
   }
-  if (q.has('view')) {
-    for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === q.get('view'));
-    scene3d.setView(q.get('view'), true);
+  const view = q.get('view');
+  if (view === 'explode' || $$('[data-view]').some(b => b.dataset.view === view)) selectView(view, true);
+  if (q.has('season')) setSeason(q.get('season'));
+  const patch = {};
+  for (const key of ['xray', 'heat', 'night', 'labels', 'fire']) {
+    if (q.has(key)) patch[key] = q.get(key) === '1';
   }
-  if (q.has('explode')) {
-    const v = +q.get('explode');
-    $('#explode').value = v; $('#explodeOut').textContent = v + '%';
-    scene3d.setState({ explode: v / 100 });
+  if (scene3d.state.season !== 'winter' || (state.build.on && state.step < DRY_IDX)) {
+    patch.fire = false;
+    patch.heat = false;
   }
-  const flag = (k, btn, key) => {
-    if (!q.has(k)) return;
-    const on = q.get(k) === '1';
-    $(btn).classList.toggle('on', on);
-    scene3d.setState({ [key]: on });
-  };
-  flag('xray', '#btnXray', 'xray');
-  flag('heat', '#btnHeat', 'heat');
-  flag('night', '#btnNight', 'night');
-  flag('labels', '#btnLabels', 'labels');
-  flag('fire', '#btnFire', 'fire');
-  if (q.has('heat')) { $('#heatLegend').hidden = q.get('heat') !== '1'; $('#btnHeatPlay').disabled = q.get('heat') !== '1'; updateHeatNow(); }
+  if (q.has('explode') && Number.isFinite(Number(q.get('explode')))) {
+    cancelAnimationFrame(explodeFrame);
+    patch.explode = Math.max(0, Math.min(100, Number(q.get('explode')))) / 100;
+  }
+  scene3d.setState(patch);
   if (q.has('cut')) {
     const [axis, pos, on] = q.get('cut').split(',');
-    $('#cutAxis').value = axis; $('#cutPos').value = pos; $('#cutOn').checked = on === '1';
-    const max = axis === 'x' ? state.p.roomL : state.p.roomW;
-    scene3d.setClip(on === '1', axis, pos / 100 * max);
+    if (['x', 'z'].includes(axis) && Number.isFinite(Number(pos))) {
+      $('#cutAxis').value = axis;
+      $('#cutPos').value = pos;
+      $('#cutOn').checked = on === '1';
+      applyCut();
+    }
   }
   if (q.has('hide')) for (const n of q.get('hide').split(',')) scene3d.setLayerVisible(n, false);
-  syncChips();
-  if (q.has('season')) setSeason(q.get('season'));
-  if (q.has('step')) gotoStep(+q.get('step'));
+  if (q.has('step')) gotoStep(Number(q.get('step')));
+  syncSceneControls();
   renderTab();
 }
 
@@ -1361,12 +1429,18 @@ function init() {
   buildLayerChips();
   bindToolbar();
   bindBuildBar();
+  $('#paramsToggle').addEventListener('click', e => {
+    const open = $('#paramsPane').classList.toggle('params-open');
+    e.currentTarget.textContent = open ? '收起参数' : '展开参数';
+    e.currentTarget.setAttribute('aria-expanded', open);
+  });
   $('#heatBar').src = heatLegendCanvas();
   $('#heatMin').textContent = HEAT_RANGE[0] + '℃';
   $('#heatMax').textContent = HEAT_RANGE[1] + '℃';
 
   for (const t of $$('#tabs button')) {
     t.addEventListener('click', () => {
+      if (state.tab !== t.dataset.tab) $('#tabBody').scrollTop = 0;
       state.tab = t.dataset.tab;
       for (const x of $$('#tabs button')) x.classList.toggle('active', x === t);
       renderTab();
@@ -1388,27 +1462,28 @@ function init() {
     syncForm(); refresh(); toast('已恢复默认');
   });
   $('#btnExport').addEventListener('click', () => $('#exportDlg').showModal());
-  $('#exportDlg').addEventListener('close', () => {
-    const v = $('#exportDlg').returnValue;
-    if (v && v !== 'cancel') exportAs(v);
+  $('#exportDlg form').addEventListener('submit', e => {
+    const kind = e.submitter?.value;
+    if (kind && kind !== 'cancel') exportAs(kind);
   });
   $('#drawDlgClose').addEventListener('click', () => $('#drawDlg').close());
   $('#drawDlg').addEventListener('click', (e) => { if (e.target.id === 'drawDlg') $('#drawDlg').close(); });
   $('#btnPrint').addEventListener('click', () => {
+    flushParamChange();
     buildPrintable();
     window.print();
   });
 
+  scene3d.setState({ season: state.season, fire: state.season === 'winter' });
   refresh();
   applyHash();
-  if (state.season !== 'winter') setSeason(state.season);
-  else { for (const b of $$('#seasonSel .tbtn')) b.classList.toggle('active', b.dataset.season === 'winter'); }
   window.__kang = { state, scene3d, gotoStep, refresh, setSeason };
   window.addEventListener('hashchange', applyHash);
+  window.addEventListener('pagehide', () => { if (refreshTimer !== null) saveStore(); });
   window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if ($('dialog[open]') || e.target.closest('input, select, textarea, [contenteditable="true"]') || e.altKey || e.ctrlKey || e.metaKey) return;
     if (state.build.on) {
-      if (e.key === ' ') { e.preventDefault(); setBuildPlaying(!state.build.playing); return; }
+      if (e.key === ' ' && !e.target.closest('button, summary')) { e.preventDefault(); setBuildPlaying(!state.build.playing); return; }
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();
         setBuildPlaying(false);
@@ -1417,7 +1492,8 @@ function init() {
       return;
     }
     if (state.step >= 0 && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
-      gotoStep(state.step + (e.key === 'ArrowRight' ? 1 : -1));
+      e.preventDefault();
+      gotoStep(Math.max(0, state.step + (e.key === 'ArrowRight' ? 1 : -1)));
     }
   });
 }

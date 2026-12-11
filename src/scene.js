@@ -67,7 +67,8 @@ export class KangScene {
     this.clippables = [];
     this.labels = [];
     this.walls = {};
-    this.state = { explode: 0, fire: true, heat: false, heatT: 1, xray: false, night: false, labels: false, ceiling: false, furniture: true, season: 'winter' };
+    this.state = { explode: 0, fire: true, heat: false, heatT: 1, xray: false, night: false, labels: false, ceiling: false, season: 'winter' };
+    this.hiddenLayers = new Set();
     this.clip = { on: false, axis: 'z', pos: 0.5 };
     this.highlight = new Set();
     this.bst = { on: false, shown: new Set() };
@@ -197,7 +198,10 @@ export class KangScene {
     for (const k of Object.keys(this.groups)) {
       const gr = this.groups[k];
       root.remove(gr);
-      gr.traverse((o) => { if (o.isMesh && o.geometry) o.geometry.dispose(); });
+      gr.traverse((o) => {
+        o.geometry?.dispose();
+        if (o.isLineSegments) o.material.dispose();
+      });
     }
     this.groups = {};
     this.clippables = Object.values(this.M).filter((m) => m.userData.clip);
@@ -372,7 +376,8 @@ export class KangScene {
     this.chimTop = new THREE.Vector3((g.chimInX0 + g.chimInX1) / 2, p.chimH, (g.chimInZ0 + g.chimInZ1) / 2);
 
     // 烟气流动粒子
-    for (const m of [...this.flow.children]) this.flow.remove(m);
+    for (const m of this.flow.children) m.material.dispose();
+    this.flow.clear();
     this.flowPts = [];
     for (const f of g.flow) {
       const pts = f.pts.map((q) => new THREE.Vector3(...q));
@@ -396,7 +401,8 @@ export class KangScene {
     }
 
     // 停火期通风粒子（蓝色，自清扫口进、烟囱口出）
-    for (const m of [...this.vent.children]) this.vent.remove(m);
+    for (const m of this.vent.children) m.material.dispose();
+    this.vent.clear();
     this.ventPts = [];
     for (const f of (g.ventFlow || [])) {
       const pts = f.pts.map((q) => new THREE.Vector3(...q));
@@ -420,7 +426,12 @@ export class KangScene {
     }
 
     // 热成像面
-    if (this.heatMesh) { this.root.remove(this.heatMesh); this.heatMesh.geometry.dispose(); }
+    if (this.heatMesh) {
+      this.root.remove(this.heatMesh);
+      this.heatMesh.geometry.dispose();
+      this.heatMesh.material.dispose();
+    }
+    this._lastHeatT = undefined;
     const hg = new THREE.PlaneGeometry(g.kangL, g.kangW, 44, 30);
     hg.rotateX(-Math.PI / 2);
     hg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(hg.attributes.position.count * 3), 3));
@@ -433,15 +444,9 @@ export class KangScene {
     this._xrayApplied = undefined;
     this._lblApplied = undefined;
     this._clipSig = undefined;
-    // 重新建模后恢复"从零搭建"的进度
-    if (this.bst.on) {
-      for (const [name, gr] of Object.entries(this.groups)) {
-        gr.visible = this.bst.shown.has(name);
-      }
-      this.bst.anim.clear();
-    }
+    if (this.bst.on) this.bst.anim.clear();
     this.applyState();
-    this.setView(this._lastView || 'iso', true);
+    if (!this._lastView) this.setView('iso', true);
   }
 
   _isClippable() { return true; }
@@ -510,14 +515,18 @@ export class KangScene {
     if (this.heatMesh) {
       this.heatMesh.visible = s.heat && burning;
       this.heatMesh.material.opacity = s.xray ? 0.55 : 0.88;
+      if (this.heatMesh.visible && this._lastHeatT !== s.heatT) {
+        this._updateHeat();
+        this._lastHeatT = s.heatT;
+      }
     }
-    if (this.groups.furniture) {
-      this.groups.furniture.visible = s.furniture && !s.xray && (!this.bst.on || this.bst.shown.has('furniture'));
+    for (const [name, group] of Object.entries(this.groups)) {
+      group.visible = this.layerAvailable(name) && !this.hiddenLayers.has(name);
     }
     if (this.ceilingMesh) this.ceilingMesh.visible = s.ceiling;
     const showLbl = s.labels || s.explode > 0.12;
     const offSeason = s.season !== 'winter';
-    const sig = `${showLbl}|${offSeason}`;
+    const sig = `${showLbl}|${offSeason}|${s.explode > 0.12}`;
     if (this._lblApplied !== sig) {
       this._lblApplied = sig;
       // 停火期只留封炕相关的蓝色标注，避免与构造标注挤在一起
@@ -555,18 +564,22 @@ export class KangScene {
     this._applyClip();
   }
 
-  setLayerVisible(name, vis) { const gr = this.groups[name]; if (gr) gr.visible = vis; }
+  layerAvailable(name) {
+    return !!this.groups[name] && (this.bst.on ? this.bst.shown.has(name) : name !== 'layout')
+      && !(name === 'furniture' && this.state.xray);
+  }
+  setLayerVisible(name, vis) {
+    if (!Object.hasOwn(this.groups, name)) return;
+    if (vis) this.hiddenLayers.delete(name); else this.hiddenLayers.add(name);
+    this.groups[name].visible = vis && this.layerAvailable(name);
+  }
   getLayerVisible(name) { const gr = this.groups[name]; return gr ? gr.visible : false; }
 
   // ---------------- 从零搭建 ----------------
   // on=true：只保留空房间，其余部件全部隐藏，等待逐步"砌"出来
   setBuildMode(on) {
     this.bst = { on, shown: new Set(), anim: new Map() };
-    for (const [name, gr] of Object.entries(this.groups)) {
-      gr.visible = !on || name === 'room';
-      if (!on) { gr.scale.set(1, 1, 1); gr.position.set(0, 0, 0); }
-    }
-    if (this.groups.layout && !on) this.groups.layout.visible = false;
+    this.hiddenLayers.clear();
     if (on) this.bst.shown.add('room');
     this.state.explode = 0;
     this.applyState();
@@ -580,7 +593,7 @@ export class KangScene {
       if (!gr) continue;
       if (!this.bst.shown.has(n)) fresh.push(n);
       this.bst.shown.add(n);
-      gr.visible = true;
+      gr.visible = this.layerAvailable(n) && !this.hiddenLayers.has(n);
     }
     if (fresh.length) {
       if (instant) {
@@ -653,13 +666,12 @@ export class KangScene {
 
   // ---------------- 步骤聚焦 ----------------
   focusStep(step) {
-    for (const n of Object.keys(this.groups)) this.groups[n].visible = true;
     this.clearStep();
+    this.hiddenLayers = new Set(step.view?.hide);
     const v = step.view || {};
     this.state.explode = v.explode || 0;
     this.state.xray = !!v.xray;
     this.applyState();
-    for (const n of (v.hide || [])) this.setLayerVisible(n, false);
     if (v.cam) this.setView(v.cam);
     else if (v.pos) this.focus(v.pos, v.tgt);
     this.highlight = new Set(step.highlight || []);
@@ -734,8 +746,6 @@ export class KangScene {
     }
 
     if (this.p) {
-      // 放线墨线只在"从零搭建"里出现
-      if (this.groups.layout) this.groups.layout.visible = this.bst.on && this.bst.shown.has('layout');
       this._dollhouse();
       const burning = s.season === 'winter';
       const on = s.fire && burning;
@@ -788,7 +798,6 @@ export class KangScene {
           }
         }
       }
-      if (s.heat && burning) this._updateHeat();
       if (this.highlight.size) {
         const pulse = 0.3 + 0.22 * Math.sin(t * 4);
         for (const name of this.highlight) {
