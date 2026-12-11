@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>火炕设计器 · 动态参数化搭建工具</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b8542a'/%3E%3Cpath d='M32 10c8 10 14 16 14 25a14 14 0 0 1-28 0c0-6 4-10 7-15 1 4 3 6 5 6 0-6 1-11 2-16z' fill='%23ffb347'/%3E%3Cpath d='M32 28c4 5 7 8 7 13a7 7 0 0 1-14 0c0-4 3-7 7-13z' fill='%23fff3d6'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">🔥</span>
+    <div>
+      <h1>火炕设计器</h1>
+      <p>输入气候区、房间尺寸与进出火口，实时生成三维模型、施工图、材料清单、四季用法与分步做法</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <label class="preset-lbl">预设方案
+      <select id="preset">
+        <option value="">— 选择预设 —</option>
+        <option value="std">南方标准卧室 3.6×3.3m（推荐）</option>
+        <option value="outdoor">室外灶 · 卧室无明火（更安全）</option>
+        <option value="small">小卧室 3.0×2.7m</option>
+        <option value="big">大房间 4.5×3.9m</option>
+        <option value="elder">老人房 3.3×3.0m · 架空炕</option>
+        <option value="long">长条炕 4.2×3.0m · 直洞式</option>
+        <option value="flower">花洞式 · 柴多家庭</option>
+        <option value="north">华北房 3.9×3.6m · 连续烧</option>
+        <option value="dongbei">东北房 4.2×3.9m · 花洞式厚保温</option>
+      </select>
+    </label>
+    <button id="btnReset" class="ghost">恢复默认</button>
+    <button id="btnExport" class="ghost">导出设计</button>
+    <button id="btnBuild" class="build">🧱 从零开始搭建</button>
+    <button id="btnPrint" class="primary">打印施工说明书</button>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ============ 左侧：参数 ============ -->
+  <aside class="side left" id="paramsPane">
+    <div class="pane-head">
+      <h2>参数</h2>
+      <span class="hint">改任意一项，模型与清单实时更新</span>
+    </div>
+    <div id="formRoot"></div>
+    <div class="warnbox" id="geomWarn"></div>
+  </aside>
+
+  <!-- ============ 中间：三维 ============ -->
+  <section class="stage">
+    <div class="toolbar">
+      <div class="tgroup">
+        <span class="tlabel">视角</span>
+        <button data-view="iso" class="tbtn active">整体</button>
+        <button data-view="top" class="tbtn">俯视</button>
+        <button data-view="front" class="tbtn">正视</button>
+        <button data-view="left" class="tbtn">左视</button>
+        <button data-view="right" class="tbtn">右视</button>
+        <button data-view="inside" class="tbtn">内部</button>
+        <button data-view="chimney" class="tbtn">烟囱</button>
+      </div>
+      <div class="tgroup">
+        <span class="tlabel">展开</span>
+        <input type="range" id="explode" min="0" max="100" value="0">
+        <output id="explodeOut">0%</output>
+        <button id="btnExplodeAnim" class="tbtn">▶ 演示</button>
+      </div>
+      <div class="tgroup">
+        <span class="tlabel">剖切</span>
+        <select id="cutAxis">
+          <option value="z">前后剖（Z）</option>
+          <option value="x">左右剖（X）</option>
+        </select>
+        <input type="range" id="cutPos" min="0" max="100" value="50">
+        <label class="chk"><input type="checkbox" id="cutOn"> 启用</label>
+      </div>
+      <div class="tgroup">
+        <span class="tlabel">效果</span>
+        <button id="btnFire" class="tbtn on">🔥 点火</button>
+        <button id="btnHeat" class="tbtn">🌡 热成像</button>
+        <button id="btnHeatPlay" class="tbtn" disabled>▶ 升温过程</button>
+        <button id="btnXray" class="tbtn">👁 透视</button>
+        <button id="btnLabels" class="tbtn">🏷 标注</button>
+        <button id="btnNight" class="tbtn">🌙 夜间</button>
+      </div>
+      <div class="tgroup">
+        <span class="tlabel">季节</span>
+        <div id="seasonSel">
+          <button data-season="winter" class="tbtn active">❄️ 冬</button>
+          <button data-season="spring" class="tbtn">🌱 春</button>
+          <button data-season="summer" class="tbtn">☀️ 夏</button>
+          <button data-season="autumn" class="tbtn">🍂 秋</button>
+        </div>
+      </div>
+      <div class="tgroup">
+        <span class="tlabel">图层</span>
+        <div id="layerChips" class="chips"></div>
+      </div>
+    </div>
+
+    <div class="canvas-wrap">
+      <div id="canvas3d"></div>
+      <div id="labels3d"></div>
+      <div class="heat-legend" id="heatLegend" hidden>
+        <span id="heatMin">14℃</span>
+        <img id="heatBar" alt="热成像色带">
+        <span id="heatMax">58℃</span>
+        <em id="heatNow"></em>
+      </div>
+      <div class="canvas-note" id="canvasNote"></div>
+    </div>
+
+    <div class="stepbar" id="stepBar" hidden>
+      <button id="stepPrev" class="ghost">← 上一步</button>
+      <div class="stepinfo"><b id="stepNo"></b><span id="stepTitle"></span></div>
+      <button id="stepNext" class="primary">下一步 →</button>
+      <button id="stepExit" class="ghost">退出教学</button>
+    </div>
+
+    <div class="buildbar" id="buildBar" hidden>
+      <div class="bb-top">
+        <button id="bbPrev" class="ghost">← 上一步</button>
+        <div class="bb-info">
+          <b id="bbNo"></b>
+          <span id="bbTitle"></span>
+          <em id="bbNew"></em>
+        </div>
+        <button id="bbPlay" class="ghost">⏸ 暂停</button>
+        <button id="bbNext" class="primary">下一步 →</button>
+        <button id="bbExit" class="ghost">退出搭建</button>
+      </div>
+      <div class="bb-track" id="bbTrack"></div>
+      <div class="bb-hint">空房间 → 放线 → 防潮 → 保温 → 炕墙 → 火口 → 烟道 → 烟囱 → 灶台 → 炕面板 → 抹面 → 气密 → 烘炕 → 面层 → 使用。空格键暂停 / 继续，← → 切换步骤。</div>
+    </div>
+  </section>
+
+  <!-- ============ 右侧：结果 ============ -->
+  <aside class="side right">
+    <nav class="tabs" id="tabs">
+      <button data-tab="overview" class="active">概览</button>
+      <button data-tab="checks">校验</button>
+      <button data-tab="bom">材料</button>
+      <button data-tab="draw">图纸</button>
+      <button data-tab="steps">步骤</button>
+      <button data-tab="season">四季</button>
+      <button data-tab="local">气候须知</button>
+    </nav>
+    <div class="tabbody" id="tabBody"></div>
+  </aside>
+</main>
+
+<div id="printable" aria-hidden="true"></div>
+
+<dialog id="exportDlg">
+  <form method="dialog">
+    <h3>导出设计</h3>
+    <p class="dlg-sub">导出内容可直接交给施工队。</p>
+    <div class="dlg-list">
+      <button value="json" class="dlg-btn"><b>设计参数（JSON）</b><span>可保存、可重新导入</span></button>
+      <button value="csv" class="dlg-btn"><b>材料清单（CSV）</b><span>可用 Excel 打开</span></button>
+      <button value="svg-plan" class="dlg-btn"><b>平面图（SVG）</b><span>矢量图，可打印</span></button>
+      <button value="svg-a" class="dlg-btn"><b>纵剖面图（SVG）</b><span>矢量图，可打印</span></button>
+      <button value="svg-b" class="dlg-btn"><b>横剖面图（SVG）</b><span>矢量图，可打印</span></button>
+      <button value="png" class="dlg-btn"><b>三维效果图（PNG）</b><span>当前视角截图</span></button>
+    </div>
+    <div class="dlg-foot"><button value="cancel" class="ghost">关闭</button></div>
+  </form>
+</dialog>
+
+<dialog id="drawDlg" class="drawdlg">
+  <div class="drawdlg-head">
+    <b id="drawDlgTitle">图纸</b>
+    <div>
+      <button id="drawDlgSave" class="ghost">下载 SVG</button>
+      <button id="drawDlgClose" class="primary">关闭</button>
+    </div>
+  </div>
+  <div id="drawDlgBody" class="drawdlg-body"></div>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<div id="errbar" class="errbar" hidden></div>
+
+<script>
+window.addEventListener('error', function (e) {
+  var b = document.getElementById('errbar');
+  if (!b) return;
+  b.hidden = false;
+  b.innerHTML = '<b>页面出错：</b>' + (e.message || 'unknown') + (e.filename ? ' <span>(' + (e.filename.split('/').pop()) + ':' + e.lineno + ')</span>' : '');
+});
+</script>
+<script src="assets/app.js"></script>
+</body>
+</html>

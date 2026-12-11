@@ -1,0 +1,479 @@
+// 工程计算模块：热负荷、燃烧与烟气、炕体吸热、抽力、24 小时动态模拟、材料清单与造价
+import { FUELS, FINISH, BRICK_VOL, CLIMATES } from './geom.js';
+
+const CP_GAS = 1100;      // 烟气定压比热 J/(kg·K)
+const RHO_STD = 1.293;    // 标准状态空气/烟气密度 kg/m³
+const T_GAS_IN = { wood: 320, coal: 280, charcoal: 300 }; // 灶膛出口（喉眼）烟温 ℃
+// 过墙烟道每超出常规 240mm 喉眼长度 1m，烟温约降 30℃（砖砌通道内壁抹光、未做保温的估算值）
+const THROAT_LOSS = 30;
+
+export const ENVELOPE = {
+  raw: { name: '现状：240 砖墙无保温 + 单层玻璃 + 无吊顶保温', wallK: 1.5, roofK: 2.0, winK: 2.8 },
+  roof: { name: '已做吊顶保温（推荐，性价比最高）', wallK: 1.5, roofK: 1.0, winK: 2.8 },
+  full: { name: '外墙保温 + 吊顶保温 + 双层玻璃', wallK: 0.9, roofK: 0.8, winK: 2.2 },
+};
+
+const r1 = (v) => Math.round(v * 10) / 10;
+const r2 = (v) => Math.round(v * 100) / 100;
+const r3 = (v) => Math.round(v * 1000) / 1000;
+
+// 采暖期天数随气候区变化（南方约 75 天，东北约 180 天）
+export function heatDaysOf(p) {
+  return (CLIMATES[p.climate] || CLIMATES.nanfang).heatDays;
+}
+
+export function compute(p, g) {
+  const fuel = FUELS[p.fuel];
+  const env = ENVELOPE[p.envelope] || ENVELOPE.raw;
+  const res = {};
+
+  // ============ A. 房间需热量 ============
+  const dT = Math.max(1, p.indoorT - p.outdoorT);
+  const winArea = p.windowW * p.windowH;
+  const wallArea = 2 * (p.roomL + p.roomW) * p.roomH - winArea;
+  const roofArea = p.roomL * p.roomW;
+  const floorArea = p.roomL * p.roomW;
+  const V = p.roomL * p.roomW * p.roomH;
+
+  const Qwall = env.wallK * wallArea * dT;
+  const Qroof = env.roofK * roofArea * dT;
+  const Qfloor = 0.8 * floorArea * dT;
+  const Qwin = env.winK * winArea * dT;
+  const Qinf = 0.28 * 1.005 * RHO_STD * p.ach * V * dT;
+  const Qneed = Qwall + Qroof + Qfloor + Qwin + Qinf;
+
+  res.heat = {
+    dT, wallArea, roofArea, floorArea, winArea, V,
+    Qwall, Qroof, Qfloor, Qwin, Qinf, Qneed,
+    perM2: Qneed / floorArea,
+    share: [
+      ['外墙', Qwall], ['屋面/楼板', Qroof], ['地面', Qfloor], ['窗', Qwin], ['冷风渗透', Qinf],
+    ].sort((a, b) => b[1] - a[1]),
+  };
+
+  // ============ B. 燃烧与烟气 ============
+  const P_fuel = p.feedKg * fuel.hv / (p.burnH * 3.6);           // kW 燃料放热功率
+  const burnRate = p.feedKg / p.burnH;                             // kg/h
+  const Vg = burnRate * fuel.vg;                                   // m³/h（标态）
+  const mDot = Vg / 3600 * RHO_STD;                                // kg/s
+  const mCp = mDot * CP_GAS;                                       // W/K
+  const A_throat = p.inW * p.inH;
+  const A_chim = p.chimIn * p.chimIn;
+  const A_flueAll = g.nCh * g.chW * p.flueH;
+  const legCh = p.flueType === 'huidong' ? g.nCh / 2 : g.nCh;
+  const A_leg = legCh * g.chW * p.flueH;
+  const v_throat = Vg / 3600 / A_throat;
+  const v_chim = Vg / 3600 / A_chim;
+  const v_leg = Vg / 3600 / A_leg;
+  const cavityVol = A_flueAll * g.partLen + (p.flueType === 'huidong' ? 2 : 1) * 0.24 * g.inW * p.flueH * 0.5;
+  const tRes = cavityVol / (Vg / 3600);
+  // 进入炕体的烟温：室外灶的过墙烟道更长，沿程要降一点温
+  const T_g0 = T_GAS_IN[p.fuel] - THROAT_LOSS * Math.max(0, g.throatLen - 0.24);
+
+  res.flue = {
+    P_fuel, burnRate, Vg, mDot, mCp, A_throat, A_chim, A_flueAll, A_leg,
+    v_throat, v_chim, v_leg, cavityVol, tRes,
+    dailyKg: p.feedKg * p.burns,
+    T_g0,
+  };
+
+  // ============ C. 炕体吸热能力 ============
+  // 热量分配：锅具做饭 30% + 灶体散热 12%（室内灶进房间，室外灶留在室外）+ 炕体吸收（受烟气热容限制）+ 烟囱排走
+  const TkAvg = (p.surfT + p.indoorT) / 2 + 8;
+  const epsHx = 0.85;
+  const QkMax = mCp * (T_g0 - TkAvg) * epsHx / 1000;           // kW，受烟气侧限制
+  const Qk = QkMax;
+  const Qstove = P_fuel * fuel.stove;                          // 灶体散热总量 kW
+  const QstoveRoom = g.stoveOut ? 0 : Qstove;                  // 其中进入房间的部分
+  const QstoveOut = g.stoveOut ? Qstove : 0;                   // 留在室外的部分
+  const Qpot = P_fuel * fuel.pot;                              // 锅具做饭利用 kW
+  const Qstack = Math.max(0, P_fuel - Qk - Qstove - Qpot);     // 烟囱带走 kW
+  const T_g1 = T_g0 - Qk * 1000 / mCp;
+  const T_top = Math.max(25, T_g1 - 0.08 * (T_g1 - 20));
+  const sysEta = fuel.pot + fuel.stove + Qk / P_fuel;          // 系统热效率（规范口径，含做饭）
+  const roomEta = Qk / P_fuel + QstoveRoom / P_fuel;           // 真正进入卧室的热量比例
+
+  res.absorb = {
+    QkMax, Qk, Qstove, QstoveRoom, QstoveOut, Qpot, Qstack, T_g1, T_top, sysEta, roomEta,
+    ratioK: Qk / P_fuel, ratioStove: Qstove / P_fuel, ratioStoveRoom: QstoveRoom / P_fuel,
+    ratioPot: Qpot / P_fuel, ratioStack: Qstack / P_fuel,
+  };
+
+  // ============ D. 炕体热容与升温 ============
+  const kangArea = g.kangL * g.kangW;
+  const mSlab = kangArea * (p.slabT + p.plasterT) * 2400;
+  const mPartTop = g.boxes.filter((b) => b.group === 'partition').reduce((s, b) => s + (b.x1 - b.x0) * (b.z1 - b.z0) * 0.05 * 1800, 0);
+  const mWallTop = g.boxes.filter((b) => b.group === 'kangWall').reduce((s, b) => s + (b.x1 - b.x0) * (b.z1 - b.z0) * 0.05 * 1800, 0);
+  const Ckang = mSlab * 0.92 + (mPartTop + mWallTop) * 0.88;      // kJ/K
+  const E_store = Ckang * (p.surfT - p.indoorT) / 1000;            // MJ 达到目标炕温所需蓄热
+  const E_perBurn = Qk * p.burnH * 3.6;                             // MJ 每次烧火炕体可得
+  const burnsToTarget = E_store / Math.max(0.01, E_perBurn);
+  const dTperBurn = E_perBurn * 1000 / Ckang;
+  res.warm = { kangArea, mSlab, mPartTop, mWallTop, Ckang, E_store, E_perBurn, burnsToTarget, dTperBurn,
+    firstHours: burnsToTarget * p.burnH, firstFuelKg: burnsToTarget * p.feedKg };
+
+  // ============ E. 烟囱抽力与系统阻力 ============
+  const TchimGas = Math.max(60, T_top);
+  const rhoOut = 353 / (273 + p.outdoorT);
+  const rhoChim = 353 / (273 + TchimGas);
+  const dP_avail = 9.81 * p.chimH * (rhoOut - rhoChim);            // Pa
+  const rhoThroat = 353 / (273 + T_GAS_IN[p.fuel]);
+  const rhoFlue = 353 / (273 + Math.max(80, (T_GAS_IN[p.fuel] + T_g1) / 2));
+  const Dh = 2 * g.chW * p.flueH / (g.chW + p.flueH);
+  const Dh_throat = 2 * p.inW * p.inH / (p.inW + p.inH);
+  const Dh_out = 2 * p.outW * p.outH / (p.outW + p.outH);
+  const v_out = Vg / 3600 / (p.outW * p.outH);
+  const dP_chim = 0.05 * (p.chimH / p.chimIn) * rhoChim * v_chim * v_chim / 2;
+  const dP_throat = 1.6 * rhoThroat * v_throat * v_throat / 2;
+  const dP_throatLen = 0.05 * (g.throatLen / Dh_throat) * rhoThroat * v_throat * v_throat / 2;
+  const dP_outPort = 0.05 * (g.outPortLen / Dh_out) * rhoFlue * v_out * v_out / 2;
+  const dP_flue = 0.05 * (g.pathLen / Dh) * rhoFlue * v_leg * v_leg / 2;
+  const dP_turn = 1.2 * rhoFlue * v_leg * v_leg / 2;
+  const dP_chimIO = 2.0 * rhoChim * v_chim * v_chim / 2;
+  const dP_req = dP_chim + dP_throat + dP_throatLen + dP_outPort + dP_flue + dP_turn + dP_chimIO;
+  res.draft = { dP_avail, dP_req, dP_chim, dP_throat, dP_throatLen, dP_outPort, dP_flue, dP_turn, dP_chimIO,
+    Dh, Dh_throat, Dh_out, TchimGas, rhoOut, rhoChim, ratio: dP_avail / Math.max(0.01, dP_req) };
+
+  // ============ F. 24 小时动态模拟 ============
+  res.sim = simulate(p, g, {
+    Ckang: res.warm.Ckang * 1000,
+    QkW: res.absorb.Qk * 1000,
+    QstoveW: res.absorb.QstoveRoom * 1000,
+    V: res.heat.V,
+  });
+
+  // ============ G. 燃料与经济性 ============
+  const E_need_day = Qneed * 24 * 3.6 / 1000;                      // MJ/天
+  const roomFrac = res.absorb.roomEta;                             // 燃料中真正进入卧室的热量比例
+  const E_give_day = p.feedKg * p.burns * fuel.hv * roomFrac;      // MJ/天
+  const kgNeedDay = E_need_day / (fuel.hv * roomFrac);
+  const heatDays = heatDaysOf(p);
+  const fuelPrice = p.prices.fuelPrice ?? { wood: 0.5, coal: 0.9, charcoal: 2.2 }[p.fuel];
+  const seasonFuelCost = kgNeedDay * heatDays * fuelPrice;
+  const elecCost = 1.5 * 10 * 0.62 * heatDays;                     // 1.5kW 电暖器 每天 10h
+  res.econ = { E_need_day, E_give_day, kgNeedDay, kgGiveDay: p.feedKg * p.burns, roomFrac,
+    balance: E_give_day / E_need_day, heatDays, fuelPrice, seasonFuelCost, elecCost };
+
+  // ============ H. 升温与燃料预测 ============
+  res.forecast = forecast(p, g, res);
+
+  // ============ I. 校验清单 ============
+  res.checks = buildChecks(p, g, res);
+
+  // ============ J. 材料清单 ============
+  res.bom = buildBOM(p, g);
+  res.cost = {
+    total: res.bom.reduce((s, it) => s + it.amount, 0),
+    build: res.bom.filter((it) => !it.opt).reduce((s, it) => s + it.amount, 0),
+    extra: res.bom.filter((it) => it.opt).reduce((s, it) => s + it.amount, 0),
+  };
+
+  return res;
+}
+
+// ---------- 24 小时动态模拟 ----------
+// inp: { Ckang(J/K), QkW(W 炕体吸热功率), QstoveW(W 灶体向室内), V(m³) }
+function simulate(p, g, inp) {
+  const Ckang = inp.Ckang;
+  const V = inp.V;
+  const Croom = (V * 1.2 * 1005 + 60 * 0.02 * 1800 * 880); // J/K 空气 + 室内表面参与层
+  const kangArea = g.kangL * g.kangW;
+  const sideArea = (g.kangL + g.kangW) * g.kangH * 0.8;
+  const Kk = p.type === 'jiakong' ? 8.5 : 7.0;
+  const QkW = inp.QkW;
+  const QstoveW = inp.QstoveW;
+  const env = ENVELOPE[p.envelope] || ENVELOPE.raw;
+  const winArea = p.windowW * p.windowH;
+  const UA = env.wallK * (2 * (p.roomL + p.roomW) * p.roomH - winArea) + env.roofK * p.roomL * p.roomW
+    + 0.8 * p.roomL * p.roomW + env.winK * winArea + 0.28 * 1.005 * RHO_STD * p.ach * V;
+
+  const starts = { 1: [17], 2: [6, 17], 3: [6, 12, 18], 4: [6, 11, 16, 21] }[p.burns]
+    || Array.from({ length: p.burns }, (_, i) => (6 + i * (16 / p.burns)) % 24);
+
+  const dt = 60;                 // s
+  const days = 4;
+  const N = days * 24 * 60;
+  let Tk = p.indoorT - 2;
+  let Tr = p.indoorT - 3;
+  const series = { t: [], Tk: [], Tr: [], fire: [] };
+  for (let i = 0; i < N; i++) {
+    const h = (i * dt / 3600) % 24;
+    let on = false;
+    for (const s of starts) {
+      const e = s + p.burnH;
+      if (h >= s && h < e) { on = true; break; }
+      if (e > 24 && h < e - 24) { on = true; break; }
+    }
+    const Pin = on ? QkW : 0;
+    const Tout = p.outdoorT + (p.outSwing || 0) * Math.cos((h - 14) / 24 * 2 * Math.PI);
+    const Qsurf = Kk * kangArea * (Tk - Tr);
+    const Qside = 1.5 * sideArea * ((0.6 * Tk + 0.4 * Tr) - Tr);
+    const Qloss = UA * (Tr - Tout);
+    const QroomIn = Qsurf + Qside + (on ? QstoveW : 0);
+    Tk += (Pin - Qsurf - Qside) * dt / Ckang;
+    Tr += (QroomIn - Qloss) * dt / Croom;
+    if (Tk < p.outdoorT) Tk = p.outdoorT;
+    if (Tr < p.outdoorT) Tr = p.outdoorT;
+    if (i >= (days - 1) * 24 * 60) {
+      series.t.push((i - (days - 1) * 24 * 60) * dt / 3600);
+      series.Tk.push(Tk); series.Tr.push(Tr); series.fire.push(on ? 1 : 0);
+    }
+  }
+  const aTk = series.Tk, aTr = series.Tr;
+  const stat = (a) => ({ max: Math.max(...a), min: Math.min(...a), avg: a.reduce((s, v) => s + v, 0) / a.length });
+  const sk = stat(aTk), sr = stat(aTr);
+  const okHours = aTk.filter((v) => v >= 35).length / 60;
+  const comfortHours = aTr.filter((v) => v >= 12).length / 60;
+  return {
+    t: series.t, Tk: series.Tk, Tr: series.Tr, fire: series.fire, starts,
+    statK: sk, statR: sr, okHours, comfortHours, Kk, sideArea, Croom, Ckang, UA,
+  };
+}
+
+// ---------- 升温与燃料预测 ----------
+// 1) 冷启动：从室内温度起连续烧火，炕面升到 25/30/35/目标 各档需要多久、耗多少柴
+// 2) 单次烧火：稳态下一次烧火能把炕面抬升多少度，停火后在 25℃ 以上还能撑多久
+// 3) 燃料：每次 / 每天 / 首次点火 / 整个采暖季
+function forecast(p, g, res) {
+  const s = res.sim;
+  const dt = 60;
+  const { Ckang, Croom, UA, Kk, sideArea } = s;
+  const kangArea = g.kangL * g.kangW;
+  const QkW = res.absorb.Qk * 1000;
+  const QstoveW = res.absorb.QstoveRoom * 1000;
+  const Tout = p.outdoorT;   // 冷启动按日平均室外温度、不计昼夜波动
+
+  const step = (Tk, Tr, on) => {
+    const Qsurf = Kk * kangArea * (Tk - Tr);
+    const Qside = 1.5 * sideArea * ((0.6 * Tk + 0.4 * Tr) - Tr);
+    const Qloss = UA * (Tr - Tout);
+    const nTk = Tk + ((on ? QkW : 0) - Qsurf - Qside) * dt / Ckang;
+    const nTr = Tr + (Qsurf + Qside + (on ? QstoveW : 0) - Qloss) * dt / Croom;
+    return [Math.max(Tout, nTk), Math.max(Tout, nTr)];
+  };
+
+  // —— 冷启动：连续烧火 ——
+  let Tk = p.indoorT - 2, Tr = p.indoorT - 3;
+  const T0 = Tk;
+  const marks = [25, 30, 35, p.surfT];
+  const reach = {};
+  const curve = [];
+  let rate1h = 0;
+  for (let i = 0; i < 36 * 60; i++) {
+    [Tk, Tr] = step(Tk, Tr, true);
+    const h = (i + 1) * dt / 3600;
+    for (const m of marks) if (reach[m] === undefined && Tk >= m) reach[m] = h;
+    if (Math.abs(h - 1) < 1e-6) rate1h = Tk - T0;
+    if ((i + 1) % 10 === 0 && h <= 12) curve.push([h, Tk, Tr]);
+  }
+  const tTarget = reach[p.surfT];
+  const firstKg = tTarget ? tTarget / p.burnH * p.feedKg : null;
+
+  // —— 单次烧火（取稳态第 4 天的最后一次烧火）——
+  const n = s.t.length;
+  let fStart = -1, fEnd = -1;
+  for (let i = n - 1; i >= 0; i--) {
+    if (s.fire[i]) { if (fEnd < 0) fEnd = i; fStart = i; }
+    else if (fEnd >= 0) break;
+  }
+  let peak = fStart >= 0 ? s.Tk[fStart] : s.statK.max;
+  if (fStart >= 0) for (let i = fStart; i < n; i++) peak = Math.max(peak, s.Tk[i]);
+  let holdH = 0, holdAllDay = true;
+  if (fEnd >= 0) {
+    for (let k = 0; k < n; k++) {
+      if (s.Tk[(fEnd + k) % n] < 25) { holdAllDay = false; break; }
+      holdH = k / 60;
+    }
+  }
+  const riseK = fStart >= 0 ? peak - s.Tk[fStart] : 0;
+
+  // —— 燃料 ——
+  const fuelPrice = res.econ.fuelPrice;
+  const perDay = p.feedKg * p.burns;
+  const HD = heatDaysOf(p);
+  const perSeason = perDay * HD;
+  return {
+    cold: { reach, tTarget, firstKg, rate1h, curve, startT: T0 },
+    burn: { riseK, peakT: peak, holdH, holdAllDay, burnH: p.burnH },
+    fuel: { perBurn: p.feedKg, perDay, perSeason, costSeason: perSeason * fuelPrice, fuelPrice, heatDays: HD, firstKg },
+    room: { ...s.statR, comfortHours: s.comfortHours },
+  };
+}
+
+// ---------- 校验 ----------
+function buildChecks(p, g, res) {
+  const c = [];
+  const clim = CLIMATES[p.climate] || CLIMATES.nanfang;
+  const add = (title, ok, value, req, note) => c.push({ title, level: ok ? 'ok' : 'warn', value, req, note });
+
+  add('烟道高度', p.flueH >= 0.18 && p.flueH <= 0.40, `${r3(p.flueH * 1000)} mm`, '180~400 mm（JGJ/T 358-2015）',
+    p.flueH < 0.18 ? '过低：阻力大、积灰快，清掏困难。' : p.flueH > 0.40 ? '过高：炕面板跨度过大、易开裂，且升温变慢。' : '符合规范。');
+  add('烟道坡度', g.slope >= 0.005, `${r1(g.slope * 1000)}‰（总抬升 ${r1(g.riseTotal * 1000)} mm）`, '≥5‰，烟囱侧高于灶台侧',
+    g.slope < 0.005 ? '坡度不足，烟气易滞留、积灰。' : `施工时把烟道底面做成斜的，烟囱一端比灶台一端高约 ${r1(g.riseTotal * 1000)}mm。`);
+  add('进火口上檐距炕面板底', p.inTopGap >= 0.05 && p.inTopGap <= 0.10, `${r3(p.inTopGap * 1000)} mm`, '50~100 mm',
+    '留出这层"火舌"空间，可避免烟气一进炕就冲刷板底、局部过热开裂。');
+  add('灶台高度', g.stoveH >= 0.40 && g.stoveH <= 0.60, `${r3(g.stoveH * 1000)} mm`, '低于炕面 100~200 mm',
+    g.stoveH < 0.40 ? '灶台太矮，弯腰做饭累。' : g.stoveH > 0.60 ? '灶台偏高，建议降低炕面或改用矮灶。' : '符合规范。');
+  add('喉眼（进火口）流速', res.flue.v_throat >= 0.08 && res.flue.v_throat <= 0.60, `${r3(res.flue.v_throat)} m/s`, '经验区间 0.08~0.60 m/s',
+    res.flue.v_throat < 0.08 ? '烟气流速过低，容易倒烟、返味。可加大进火口或提高单位时间燃料量。'
+      : res.flue.v_throat > 0.60 ? '流速过高，抽力过猛，柴烧得太快、热量被抽走。可缩小进火口或加灶门挡板。' : '流速合理。');
+  add('烟囱出口流速', res.flue.v_chim >= 0.30 && res.flue.v_chim <= 1.00, `${r3(res.flue.v_chim)} m/s`, '经验区间 0.30~1.00 m/s',
+    res.flue.v_chim < 0.30 ? `排烟偏慢，冬季阴雨逆温天容易倒灌。建议烟囱内径减到 ${r3(Math.max(0.12, Math.sqrt(res.flue.Vg / 3600 / 0.45)) * 1000)}mm 左右。`
+      : res.flue.v_chim > 1.00 ? '排烟过快，抽力过强，热量损失大。建议加大烟囱内径或缩短高度。' : '排烟速度合理。');
+  add('烟气在炕洞内停留时间', res.flue.tRes >= 40 && res.flue.tRes <= 400, `${r1(res.flue.tRes)} 秒`, '经验区间 40~400 秒',
+    res.flue.tRes < 40 ? '停留时间太短，换热不充分，炕面热不匀。可增加烟道条数、降低烟道高度或用回洞式。'
+      : res.flue.tRes > 400 ? '停留时间过长，阻力大、积灰多。可减少烟道条数或加大烟道高度。' : '换热时间充分。');
+  add('烟囱出口烟温', res.absorb.T_top >= 60 && res.absorb.T_top <= 220, `${r1(res.absorb.T_top)} ℃`, '经验区间 60~220 ℃',
+    res.absorb.T_top < 60 ? '烟温过低，会在烟囱内结露、结焦、腐蚀，湿冷地区更明显。可减少烟道条数或提高单位时间燃料量。'
+      : res.absorb.T_top > 220 ? '烟温过高，大量热量从烟囱跑掉，浪费燃料。可增加烟道条数、加长烟道（回洞式）或降低火量。' : '烟温合理，热量利用充分。');
+  add('炕体吸热占比', res.absorb.ratioK >= 0.15, `${r1(res.absorb.ratioK * 100)}%`, '木柴经验值 15~25%',
+    res.absorb.ratioK < 0.15 ? '燃料热量进入炕体的比例偏低。烟气热容决定了换热上限——加大灶门进风（更多过量空气）、提高单位时间燃料量、增加烟道换热面积都能提高它。'
+      : `受烟气热容限制，这是柴灶连炕的正常水平。系统总热效率（含做饭）约 ${r1(res.absorb.sysEta * 100)}%，其中真正进入卧室的约 ${r1(res.absorb.roomEta * 100)}%${g.stoveOut ? '（室外灶少了灶体那 12%）' : ''}。`);
+  add('烟囱抽力', res.draft.dP_avail >= res.draft.dP_req * 1.5, `${r1(res.draft.dP_avail)} Pa（阻力 ${r2(res.draft.dP_req)} Pa）`, '抽力 ≥ 1.5 倍系统阻力',
+    res.draft.dP_avail < res.draft.dP_req * 1.5 ? '抽力不足，会倒烟。请加高烟囱（高出屋脊 0.5m 以上，总高 ≥3.5m）或减小烟道阻力。'
+      : `抽力充足（富余 ${r1(res.draft.ratio)} 倍）。抽力过强时不必加高烟囱，用灶门挡板和烟道插板调节即可，加高只会浪费热量。`);
+  add('烟囱高度', p.chimH >= 3.5, `${r1(p.chimH)} m`, '总高 ≥3.5m 且高出屋脊 0.5m',
+    p.chimH < 3.5 ? '烟囱偏矮，抽力不足且易被屋脊气流倒灌。' : '符合要求。');
+  const Tk = res.sim.statK;
+  add('炕面平均温度（24h 模拟）', Tk.avg >= p.surfT - 3, `${r1(Tk.avg)} ℃（目标 ${p.surfT}℃）`, '平均 ≥ 目标 −3℃',
+    Tk.avg < p.surfT - 3 ? `炕面烧不到目标温度。可点"按目标炕温配燃料"自动加大火量，或改善围护结构（吊顶保温最划算）。` : '炕面温度达标。');
+  add('炕面昼夜温差', Tk.max - Tk.min <= 25, `${r1(Tk.max - Tk.min)} K（${r1(Tk.min)}~${r1(Tk.max)}℃）`, '≤25 K（蓄热稳定性）',
+    Tk.max - Tk.min > 25 ? '昼夜温差大，说明蓄热不足、停火后凉得快。落地炕加厚保温层、或改用回洞式加长烟道可改善。' : '蓄热稳定，停火后能持续放热。');
+  add('炕面最高温度', Tk.max <= 60, `${r1(Tk.max)} ℃`, '≤60℃（防烫伤、防开裂）',
+    Tk.max > 60 ? '炕面过烫，会烫伤皮肤并加速炕面开裂。请减少投料量或增加烟道条数。' : '温度安全。');
+  add('室温达标小时数（≥12℃）', res.sim.comfortHours >= 18, `${r1(res.sim.comfortHours)} 小时/天`, '≥18 小时/天',
+    res.sim.comfortHours < 18 ? `室温达标时间不足。房间平均 ${r1(res.sim.statR.avg)}℃。火炕房间靠辐射取暖，室温 12~16℃ 即可，但低于 12℃ 就偏冷了。可加大火量或做吊顶保温。` : `室温平均 ${r1(res.sim.statR.avg)}℃，可以接受。`);
+  add('房间需热量', true, `${r1(res.heat.Qneed)} W（${r1(res.heat.perM2)} W/m²）`, '设计工况：室外 ' + p.outdoorT + '℃ / 室内 ' + p.indoorT + '℃',
+    `围护结构条件：${(ENVELOPE[p.envelope] || ENVELOPE.raw).name}。${clim.name}采暖期约 ${clim.heatDays} 天（${clim.period}），做吊顶保温通常比加大火量更省钱。`);
+  add('烟道条数与宽度', g.chW >= 0.15 && g.chW <= 0.42, `${g.nCh} 条 × ${r3(g.chW * 1000)} mm`, '每条 150~420 mm',
+    g.chW > 0.42 ? '烟道过宽，烟气易走中间、两侧换热差。可减小炕宽或改用更多烟道。' : g.chW < 0.15 ? '烟道过窄，阻力大、易积灰。' : '烟道宽度合理。');
+  add('烟囱内径', p.chimIn >= 0.12 && p.chimIn <= 0.24, `${r3(p.chimIn * 1000)} mm`, '上小下大，底部 120~240 mm',
+    p.chimIn < 0.12 ? '内径过小，阻力大。' : p.chimIn > 0.24 ? '内径过大，抽力过剩且易倒灌。' : '符合要求。');
+  add('一氧化碳风险（灶台位置）', true, g.stoveOut ? '室外灶：卧室无明火' : '室内灶：明火在卧室内',
+    '优先把灶砌在卧室外；室内灶必须装 CO 报警器',
+    g.stoveOut
+      ? `灶膛、过墙烟道和${g.chimOutside ? '烟囱' : '灶体'}都在卧室外，卧室里没有明火和烟尘，中毒风险大幅降低。仍然要装 CO 报警器——烟道是穿墙的，接缝漏烟同样会进卧室。`
+      : '灶膛就在卧室里，添柴、扒灰、倒烟都发生在睡觉的房间。必须装 CO 报警器、保证烟道全系统气密、睡前确认无明火。如果隔壁有厨房或廊下，强烈建议改用"室外灶"。');
+  if (g.stoveOut) {
+    add('过墙烟道长度', g.throatLen <= 0.62, `${r3(g.throatLen * 1000)} mm（房间墙 ${r3(g.roomWallT * 1000)} + 炕墙 ${r3(p.wallT * 1000)}）`, '宜 ≤620 mm',
+      g.throatLen > 0.62 ? '过墙烟道偏长，阻力大、易积灰、温降明显。可把炕墙减薄到 120mm，或把灶紧贴外墙。'
+        : '长度合适。内壁必须用水泥麻刀砂浆抹光，不得有砖棱；顶部做过梁，底部不得做成落灰膛。');
+  }
+  return c;
+}
+
+// ---------- 材料清单 ----------
+function buildBOM(p, g) {
+  const pr = p.prices;
+  const clim = CLIMATES[p.climate] || CLIMATES.nanfang;
+  const isWet = p.climate === 'nanfang' || p.climate === 'jianghuai';
+  const vol = (pred) => g.boxes.filter(pred).reduce((s, b) => s + (b.x1 - b.x0) * (b.y1 - b.y0) * (b.z1 - b.z0), 0);
+  const items = [];
+  const push = (name, spec, qty, unit, price, note = '', opt = false) => {
+    const amount = qty * price;
+    items.push({ name, spec, qty: r2(qty), unit, price, amount: r2(amount), note, opt });
+  };
+
+  const kangArea = g.kangL * g.kangW;
+  const vBrick = vol((b) => b.mat === 'brick');
+  const vPart = vol((b) => b.group === 'partition');
+  const vKangWall = vol((b) => b.group === 'kangWall');
+  const vChim = vol((b) => b.group === 'chimL' || b.group === 'chimR');
+  const vStove = vol((b) => b.group === 'stove');
+  const vIns = vol((b) => b.group === 'ins');
+  const vBase = vol((b) => b.group === 'base');
+  const vSlab = kangArea * p.slabT;
+  const vPlaster = kangArea * p.plasterT;
+
+  const brickN = (vBrick / BRICK_VOL) * 1.05;
+  push('页岩实心砖', '240×115×53 MU10', brickN, '块', pr.brick, `砌体总方量 ${r2(vBrick)} m³（炕墙 ${r2(vKangWall)}、烟道 ${r2(vPart)}、烟囱 ${r2(vChim)}、灶台 ${r2(vStove)}），含 5% 损耗`);
+
+  const mortarV = vBrick * 0.25;
+  const cemBrick = mortarV * 380;
+  const cemSlab = p.slabType === 'cast' ? vSlab * 350 : 0;
+  const cemPlaster = vPlaster * 400 + kangArea * 0.012 * 400 * 0.3;
+  const cemMisc = 20;
+  const cem = cemBrick + cemSlab + cemPlaster + cemMisc;
+  push('水泥', 'P.O 42.5 袋装', cem, 'kg', pr.cement, '砌筑砂浆 1:3 + 炕面板混凝土 + 找平抹面');
+
+  const sand = mortarV * 0.9 + (p.slabType === 'cast' ? vSlab * 0.45 : 0) + vPlaster * 0.9 + 0.05;
+  push('中粗砂', '河砂', sand, 'm³', pr.sand, '');
+
+  if (p.slabType === 'cast') {
+    push('碎石', '5~25mm', vSlab * 0.85, 'm³', pr.gravel, '现浇炕面板用');
+    push('螺纹钢筋', 'HRB400 Φ8', kangArea * 7.9 * 1.05, 'kg', pr.steel, 'Φ8@200 双层双向');
+    push('复合板模板', '15mm', kangArea * 1.2 * 0.5, 'm²', pr.formwork, '支模用，按周转 2 次摊销 50%');
+  } else {
+    const n = Math.ceil(kangArea / 0.72 * 1.05);
+    push('预制空心板', '1200×600×100', n, '块', pr.precast, '板缝用 1:3 水泥砂浆坐浆、勾缝');
+  }
+
+  push(p.type === 'luodi' ? '干土 / 炉渣' : '炉渣保温板', p.type === 'luodi' ? '夯实干土或炉渣' : '80mm 炉渣板',
+    p.type === 'luodi' ? vIns : vIns, 'm³', pr.slag, p.type === 'luodi' ? '必须干燥、夯实，是炕体保温蓄热的关键' : '架空炕底板上的保温层');
+
+  if (p.type === 'luodi') {
+    push('防潮塑料薄膜', '0.2mm 聚乙烯', kangArea * 1.15, 'm²', pr.film, isWet ? `${clim.name}回南天、梅雨季返潮严重，务必满铺并上翻 150mm` : '防止地面返潮，满铺并上翻 150mm');
+  } else {
+    push('混凝土底板', 'C20 现场拌', vBase, 'm³', pr.cement * 350 + pr.sand * 0.45 + pr.gravel * 0.85, '架空炕底板');
+  }
+
+  const fin = FINISH[p.finish];
+  push('炕面装饰', fin.name, kangArea * 1.08, 'm²', fin.price, isWet ? '湿度大，建议选防滑地砖或地板革' : '按喜好选择');
+
+  push('炕沿木', '松木 100×40', (g.kangL + 0.1) * 0.1 * 0.04, 'm³', pr.wood, '安装前刷桐油防腐');
+
+  const miscItems = [
+    ['一氧化碳报警器', '带数字显示', g.stoveOut ? 2 : 1, '个', 130, g.stoveOut ? '必装。室外灶也要装——烟道穿墙，接缝漏烟同样会进卧室；灶间再装一个' : '必装。火炕最大的安全风险是 CO 中毒'],
+    ['烟囱防雨帽', '镀锌铁皮或水泥预制', 1, '个', 80, '防止雨水倒灌烟道'],
+    ['烟囱口防鸟网', '镀锌铁丝网 10mm 目', 1, '个', 25, '封炕期防鸟筑巢、防鼠防虫掉进烟道，夏季必须装'],
+    ['烟道插板阀', '铸铁 200×200', 1, '个', 60, '停火或抽力过强时调节；封炕时全关'],
+    ['铸铁炉篦', '配合灶膛尺寸', 1, '个', 60, ''],
+    ['清扫口门', '铸铁或铁皮 120×120', 2, '个', 40, '烧炕时封堵；封炕期打开做通风口'],
+    ['铁锅', 'Φ500 生铁', 1, '口', 120, '若家里已有可省'],
+    ['屋面泛水', '烟囱根部防水', 1, '项', 150, '烟囱穿屋面处必须做，防止漏水'],
+    ['麻刀 / 抗裂纤维', '抹面掺料', 3, 'kg', 12, '防止炕面开裂漏烟'],
+  ];
+  // 停火期用品：夏季睡炕 + 冬季铺褥（可选，不计入土建造价）
+  const optItems = [
+    ['竹凉席', '与炕面同尺寸', kangArea, 'm²', 25, '夏季铺在炕面上，架空透气、隔潮，是夏天睡炕的标配'],
+    ['炕褥 / 褥垫', '棉花褥 5~8cm 厚', Math.ceil(kangArea / 2), '床', 90, '冬季铺在炕面上，不要直接睡硬炕面'],
+  ];
+  for (const [n, s, q, u, prc, note] of optItems) push(n, s, q, u, prc, note, true);
+  if (g.stoveOut) {
+    miscItems.push(['过墙烟道过梁', '∠50×5 角钢 / 钢筋砖', 2, '根', 45, `穿房间墙 ${r3(g.roomWallT * 1000)}mm + 炕墙 ${r3(p.wallT * 1000)}mm，洞口上沿必须有过梁承重`]);
+    miscItems.push(['灶间防雨棚', '彩钢瓦 / 树脂瓦', 1, '项', 320, '室外灶必须有遮蔽，灶膛淋湿就点不着']);
+  }
+  for (const [n, s, q, u, prc, note] of miscItems) push(n, s, q, u, prc, note);
+
+  const labor = vBrick * 1.0 + 1.5;
+  push('瓦工人工', '砌筑 + 浇筑 + 抹面', labor, '工日', pr.labor, `${r2(vBrick)} m³ 砌体 + 炕面板 + 抹面`);
+  push('小工人工', '运料、拌灰', labor * 0.4, '工日', pr.labor2, '');
+
+  return items;
+}
+
+// 按目标炕面温度自动匹配每次投料量（二分法，跑 24h 动态模拟）
+export function matchFuel(p, g, res) {
+  const fuel = FUELS[p.fuel];
+  const Tg0 = T_GAS_IN[p.fuel] - THROAT_LOSS * Math.max(0, g.throatLen - 0.24);
+  const stoveRoom = g.stoveOut ? 0 : fuel.stove;
+  const test = (kg) => {
+    const q = { ...p, feedKg: kg };
+    const P = kg * fuel.hv / (q.burnH * 3.6);
+    const Vg = kg / q.burnH * fuel.vg;
+    const mCp = Vg / 3600 * RHO_STD * CP_GAS;
+    const Tk = (q.surfT + q.indoorT) / 2 + 8;
+    const Qk = mCp * (Tg0 - Tk) * 0.85 / 1000;
+    return simulate(q, g, {
+      Ckang: res.warm.Ckang * 1000, QkW: Qk * 1000, QstoveW: P * stoveRoom * 1000, V: res.heat.V,
+    }).statK.avg;
+  };
+  let lo = 0.5, hi = 40;
+  for (let i = 0; i < 14; i++) {
+    const mid = (lo + hi) / 2;
+    if (test(mid) < p.surfT) lo = mid; else hi = mid;
+  }
+  return Math.max(0.5, Math.round(((lo + hi) / 2) * 2) / 2);
+}
+
+export { r1, r2, r3 };

@@ -1,0 +1,12 @@
+# Local Node.js installations and dependencies
+node_modules/
+.node/
+node/
+nodejs/
+node.exe
+node-v*/
+
+# Local npm cache and logs
+.npm/
+npm-cache/
+npm-debug.log*
