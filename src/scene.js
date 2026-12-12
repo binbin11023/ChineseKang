@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import * as TX from './textures.js';
 import { ROOM_WALL_T } from './geom.js';
+import { doorPoint, toLocal, toRoom } from './layout.js';
 
 // 各层在展开视图中的位移（米，展开系数=1 时）
 const EXPLODE = {
@@ -37,15 +38,17 @@ const BUILD_STYLE = {
 
 const NONCLIP = ['glass', 'frame', 'wall', 'wallGhost', 'floor', 'ceiling', 'quilt', 'sheet', 'pillow', 'table'];
 
-function particlePath(points) {
+function particlePath(points, stoveOffset, chimneyOffset) {
   const pts = points.map(q => new THREE.Vector3(...q));
+  // 展开时灶膛、灶口和烟囱内的点分别跟随其图层，连接段在两端位移间插值。
+  const offset = i => stoveOffset && i < 2 ? stoveOffset : i >= pts.length - 3 ? chimneyOffset : null;
   const segs = [];
   let len = 0;
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i];
     const d = a.distanceTo(b);
     if (d === 0) continue;
-    segs.push({ a, b, d });
+    segs.push({ a, b, d, shiftA: offset(i - 1), shiftB: offset(i) });
     len += d;
   }
   return { segs, len };
@@ -65,13 +68,18 @@ function advanceParticles(particles, dt) {
     }
     // 跨过末端的这一帧画在出口，下一帧再从路径起点继续。
     if (next >= f.len) {
-      f.sp.position.copy(f.segs[f.segs.length - 1].b);
+      const last = f.segs[f.segs.length - 1];
+      f.sp.position.copy(last.b);
+      if (last.shiftB) f.sp.position.add(last.shiftB);
       continue;
     }
     let d = f.off;
     for (const sg of f.segs) {
       if (d <= sg.d) {
-        f.sp.position.lerpVectors(sg.a, sg.b, d / sg.d);
+        const k = d / sg.d;
+        f.sp.position.lerpVectors(sg.a, sg.b, k);
+        if (sg.shiftA) f.sp.position.addScaledVector(sg.shiftA, 1 - k);
+        if (sg.shiftB) f.sp.position.addScaledVector(sg.shiftB, k);
         break;
       }
       d -= sg.d;
@@ -80,13 +88,15 @@ function advanceParticles(particles, dt) {
 }
 
 export class KangScene {
-  constructor(el, labelEl) {
+  constructor(el, labelEl, canvas) {
     this.el = el;
     this.labelEl = labelEl;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => this._invalidate(true));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.localClippingEnabled = true;
@@ -99,6 +109,11 @@ export class KangScene {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.497;
+    this.controls.addEventListener('change', () => this._invalidate());
+    this.controls.addEventListener('start', () => {
+      this.animTarget = null;
+      this._alignView = false;
+    });
 
     this.root = new THREE.Group();
     this.scene.add(this.root);
@@ -125,6 +140,12 @@ export class KangScene {
     this.resize();
     this._tick = this._tick.bind(this);
     this.renderer.setAnimationLoop(this._tick);
+  }
+
+  // 粒子和火光不投射阴影，只有构件位置、可见性等发生变化时才重绘阴影贴图。
+  _invalidate(shadows = false) {
+    this._dirty = true;
+    if (shadows) this.renderer.shadowMap.needsUpdate = true;
   }
 
   // ---------------- 灯光 ----------------
@@ -278,56 +299,58 @@ export class KangScene {
     // —— 房间 ——
     const room = grp('room');
     const wt = ROOM_WALL_T;
-    const { roomL, roomW, roomH } = p;
-    const fl = addMesh(room, boxUV(roomL + wt * 2, 0.06, roomW + wt, 1.2, 1.2), this._mat('floor'), false, true);
-    fl.position.set(roomL / 2, -0.03, roomW / 2);
-    // 室外灶间地面
-    if (g.stoveOut) {
-      const ox0 = g.stoveX0 - 0.35, ox1 = -wt;
-      const og = addMesh(room, boxUV(ox1 - ox0, 0.05, roomW + wt, 1.2, 1.2), this._mat('floor'), false, true);
-      og.position.set((ox0 + ox1) / 2, -0.045, roomW / 2);
+    const f = g.layout;
+    const { roomL, roomW } = f;
+    const { roomH } = p;
+    // 所有构件、粒子、放线共用局部坐标，转向和左右镜像只在根节点应用一次。
+    root.matrixAutoUpdate = false;
+    root.matrix.set(f.xx, 0, f.zx, f.ox, 0, 1, 0, 0, f.xz, 0, f.zz, f.oz, 0, 0, 0, 1);
+    root.updateMatrixWorld(true);
+    const floor = (x0, x1, y) => {
+      const mesh = addMesh(room, boxUV(x1 - x0, 0.06, roomW + wt * 2, 1.2, 1.2), this._mat('floor'), false, true);
+      mesh.position.set((x0 + x1) / 2, y - 0.03, roomW / 2);
+    };
+    floor(-wt, roomL + wt, 0);
+    if (g.stoveOut) floor(g.stoveX0 - 0.35, -wt, -0.02);
+
+    // u 沿墙，v 从内皮向室外。门窗框、穿墙洞和实体墙共享开口边界。
+    const wallBlock = (side, u0, u1, y0, y1, v0, v1, mat, name = '') => {
+      if (u1 - u0 < 0.001 || y1 - y0 < 0.001) return;
+      const horizontal = side === 'back' || side === 'front';
+      const u = (u0 + u1) / 2, v = (v0 + v1) / 2;
+      const w = horizontal ? u1 - u0 : v1 - v0, d = horizontal ? v1 - v0 : u1 - u0;
+      const m = addMesh(this.walls[side], boxUV(w, y1 - y0, d, 1.5, 1.5), this._mat(mat), mat !== 'glass');
+      m.position.set(horizontal ? u : side === 'left' ? -v : roomL + v, (y0 + y1) / 2,
+        horizontal ? side === 'back' ? -v : roomW + v : u);
+      m.name = name;
+    };
+    for (const [side, panels] of Object.entries(g.roomWalls)) {
+      const wall = this.walls[side] = new THREE.Group();
+      room.add(wall);
+      const mat = g.stoveOut && side === 'left' ? 'wallGhost' : 'wall';
+      for (const b of panels) wallBlock(side, b.z0, b.z1, b.y0, b.y1, 0, wt, mat);
     }
-
-    const wallMat = this._mat('wall');
-    const wBack = new THREE.Group(), wLeft = new THREE.Group(), wRight = new THREE.Group();
-    room.add(wBack, wLeft, wRight);
-    this.walls = { back: wBack, left: wLeft, right: wRight };
-
-    const wx0 = (roomL - p.windowW) / 2, wx1 = wx0 + p.windowW;
-    const wy0 = Math.min(roomH - p.windowH - 0.12, Math.max(g.kangH + 0.22, 0.95)), wy1 = wy0 + p.windowH;
-    const bw = (x0, x1, y0, y1) => {
-      if (x1 - x0 < 0.001 || y1 - y0 < 0.001) return;
-      const m = addMesh(wBack, boxUV(x1 - x0, y1 - y0, wt, 1.5, 1.5), wallMat);
-      m.position.set((x0 + x1) / 2, (y0 + y1) / 2, -wt / 2);
-    };
-    bw(-wt, wx0, 0, roomH); bw(wx1, roomL + wt, 0, roomH);
-    bw(wx0, wx1, 0, wy0); bw(wx0, wx1, wy1, roomH);
-    const fr = this._mat('frame');
-    const addFrame = (x0, x1, y0, y1, z0, z1) => {
-      const m = addMesh(wBack, boxUV(x1 - x0, y1 - y0, z1 - z0, 1, 1), fr);
-      m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-    };
-    addFrame(wx0, wx1, wy0, wy0 + 0.05, -0.2, -0.04);
-    addFrame(wx0, wx1, wy1 - 0.05, wy1, -0.2, -0.04);
-    addFrame(wx0, wx0 + 0.05, wy0, wy1, -0.2, -0.04);
-    addFrame(wx1 - 0.05, wx1, wy0, wy1, -0.2, -0.04);
-    addFrame((wx0 + wx1) / 2 - 0.02, (wx0 + wx1) / 2 + 0.02, wy0, wy1, -0.18, -0.06);
-    const glass = addMesh(wBack, new THREE.PlaneGeometry(p.windowW, p.windowH), this._mat('glass'), false, false);
-    glass.position.set((wx0 + wx1) / 2, (wy0 + wy1) / 2, -0.12);
-
-    const sw = (parent, x0, y0, y1, z0, z1, mat = wallMat) => {
-      if (z1 - z0 < 0.001 || y1 - y0 < 0.001) return;
-      const m = addMesh(parent, boxUV(wt, y1 - y0, z1 - z0, 1.5, 1.5), mat);
-      m.position.set(x0 + wt / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-    };
-    // 左墙：室外灶时要在过墙烟道（回洞式还有出烟口）处开洞，并整体做成半透明
-    const leftMat = g.stoveOut ? this._mat('wallGhost') : wallMat;
-    for (const b of g.roomLeftWall) sw(wLeft, -wt, b.y0, b.y1, b.z0, b.z1, leftMat);
-    sw(wRight, roomL, 0, roomH, -wt, roomW);
-    const dz0 = Math.max(g.kangW + 0.25, roomW - 1.15), dz1 = dz0 + 0.9;
-    if (dz1 <= roomW + 0.01) {
-      const d = addMesh(wRight, boxUV(0.05, 2.0, 0.9, 1, 1), fr);
-      d.position.set(roomL - 0.02, 1.0, (dz0 + dz1) / 2);
+    const win = f.window;
+    const { localWall: side, start: a, end: b, y0, y1 } = win;
+    const middle = (a + b) / 2;
+    wallBlock(side, a, b, y0, y0 + 0.05, 0.04, 0.2, 'frame');
+    wallBlock(side, a, b, y1 - 0.05, y1, 0.04, 0.2, 'frame');
+    wallBlock(side, a, a + 0.05, y0 + 0.05, y1 - 0.05, 0.04, 0.2, 'frame');
+    wallBlock(side, b - 0.05, b, y0 + 0.05, y1 - 0.05, 0.04, 0.2, 'frame');
+    wallBlock(side, middle - 0.02, middle + 0.02, y0 + 0.05, y1 - 0.05, 0.06, 0.18, 'frame');
+    wallBlock(side, a + 0.05, b - 0.05, y0 + 0.05, y1 - 0.05, 0.115, 0.125, 'glass', 'windowGlass');
+    const door = f.door;
+    if (door) {
+      wallBlock(door.localWall, door.start, door.end, 0, door.y1, 0.02, 0.07, 'frame', 'roomDoor');
+      // 门所在的墙在剖视时会隐藏，仍保留地面的开启轨迹。
+      const arc = [];
+      const hinge = door.reversed ? [door.x1, door.z1] : [door.x0, door.z0];
+      const addLine = ([x1, z1], [x2, z2]) => arc.push(x1, 0.004, z1, x2, 0.004, z2);
+      for (let i = 0; i < 24; i++) addLine(doorPoint(door, i * Math.PI / 48), doorPoint(door, (i + 1) * Math.PI / 48));
+      addLine(hinge, doorPoint(door, Math.PI / 2));
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(arc, 3));
+      room.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: '#6b4a2e' })));
     }
     this.ceilingMesh = new THREE.Group();
     room.add(this.ceilingMesh);
@@ -412,18 +435,19 @@ export class KangScene {
 
     // —— 效果定位 ——
     const fbx = (g.fbX0 + g.fbX1) / 2, fbz = (g.fbZ0 + g.fbZ1) / 2;
-    this.fire.position.set(fbx, g.grateY, fbz);
     this.ember.scale.set(Math.max(0.2, g.fbX1 - g.fbX0 - 0.06), Math.max(0.2, g.fbZ1 - g.fbZ0 - 0.06), 1);
     this.ember.position.y = 0.012;
     this.fireBox = { x: fbx, y: g.grateY, z: fbz, h: g.fireboxH };
     this.chimTop = new THREE.Vector3(...g.chimOutlet);
+    this.chimney = this.groups[g.chimLeft ? 'chimL' : 'chimR'];
 
     // 烟气流动粒子
     for (const m of this.flow.children) m.material.dispose();
     this.flow.clear();
     this.flowPts = [];
     for (const route of g.smokeRoutes) {
-      const sections = route.map(f => particlePath(f.pts));
+      const sections = route.map(f => particlePath(f.pts,
+        f.kind === 'trunk' ? stove.position : null, f.kind === 'chimney' ? this.chimney.position : null));
       const segs = sections.flatMap(s => s.segs);
       const len = sections.reduce((sum, s) => sum + s.len, 0);
       if (!len) continue;
@@ -446,7 +470,7 @@ export class KangScene {
     this.vent.clear();
     this.ventPts = [];
     for (const f of (g.ventFlow || [])) {
-      const { segs, len } = particlePath(f.pts);
+      const { segs, len } = particlePath(f.pts, null, this.chimney.position);
       if (!len) continue;
       for (let i = 0; i < 12; i++) {
         const sp = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -472,6 +496,7 @@ export class KangScene {
     this.heatOffsets = flueHeatOffsets(hg, p, g);
     hg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(hg.attributes.position.count * 3), 3));
     this.heatMesh = new THREE.Mesh(hg, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, transparent: true, side: THREE.DoubleSide }));
+    this.clippables.push(this.heatMesh.material);
     this.heatMesh.position.set((g.kangX0 + g.kangX1) / 2, g.kangH + 0.006, g.kangW / 2);
     this.heatMesh.visible = false;
     this.root.add(this.heatMesh);
@@ -482,10 +507,8 @@ export class KangScene {
     this._clipSig = undefined;
     if (this.bst.on) this.bst.anim.clear();
     this.applyState();
-    if (!this._lastView) this.setView('iso', true);
+    if (!this._lastView || this._alignView) this.setView(this._lastView || 'iso', true);
   }
-
-  _isClippable() { return true; }
 
   _buildLabels() {
     this._clearLabels();
@@ -522,9 +545,16 @@ export class KangScene {
   }
 
   // ---------------- 状态 ----------------
-  setState(patch) { Object.assign(this.state, patch); this.applyState(); }
+  setState(patch) {
+    Object.assign(this.state, patch);
+    if (Object.keys(patch).every(key => key === 'heatT')) {
+      this._applyHeat();
+      this._invalidate();
+    } else this.applyState();
+  }
 
   applyState() {
+    this._invalidate(true);
     const s = this.state;
     this._applyBuildTransforms();
     // 透视时淡化炕面和烟囱，使管内的粒子可见。
@@ -549,19 +579,10 @@ export class KangScene {
     if (this.cleanoutDoor) this.cleanoutDoor.rotation.y = burning ? 0 : -Math.PI / 2;
     for (const m of (this.winterBedding || [])) m.visible = burning;
     for (const m of (this.summerBedding || [])) m.visible = s.season === 'summer';
-    if (this.heatMesh) {
-      this.heatMesh.visible = s.heat && burning;
-      this.heatMesh.material.opacity = s.xray ? 0.55 : 1;
-      this.heatMesh.position.y = this.g.kangH + 0.006 + (this.groups.finish?.position.y ?? 0);
-      const mean = this.displayedHeatMean;
-      if (this.heatMesh.visible && this._lastHeatMean !== mean) {
-        this._updateHeat(mean);
-        this._lastHeatMean = mean;
-      }
-    }
     for (const [name, group] of Object.entries(this.groups)) {
       group.visible = this.layerAvailable(name) && !this.hiddenLayers.has(name);
     }
+    this._applyHeat();
     if (this.ceilingMesh) this.ceilingMesh.visible = s.ceiling;
     const showLbl = s.labels || s.explode > 0.12;
     const offSeason = s.season !== 'winter';
@@ -592,6 +613,7 @@ export class KangScene {
     const c = this.clip;
     const sig = c.on ? `${c.axis}:${c.pos.toFixed(4)}` : '';
     if (this._clipSig === sig) return;
+    this._invalidate();
     this._clipSig = sig;
     this.clipPlanes = c.on ? [new THREE.Plane(
       c.axis === 'x' ? new THREE.Vector3(-1, 0, 0) : new THREE.Vector3(0, 0, -1), c.pos)] : [];
@@ -605,12 +627,13 @@ export class KangScene {
 
   layerAvailable(name) {
     return !!this.groups[name] && (this.bst.on ? this.bst.shown.has(name) : name !== 'layout')
+      && !((name === 'door' || name === 'grate') && this.hiddenLayers.has('stove'))
       && !(name === 'furniture' && (this.state.xray || this.state.heat));
   }
   setLayerVisible(name, vis) {
     if (!Object.hasOwn(this.groups, name)) return;
     if (vis) this.hiddenLayers.delete(name); else this.hiddenLayers.add(name);
-    this.groups[name].visible = vis && this.layerAvailable(name);
+    this.applyState();
   }
   getLayerVisible(name) { const gr = this.groups[name]; return gr ? gr.visible : false; }
 
@@ -635,6 +658,7 @@ export class KangScene {
       gr.visible = this.layerAvailable(n) && !this.hiddenLayers.has(n);
     }
     if (fresh.length) {
+      this._invalidate(true);
       if (instant) {
         for (const n of fresh) this.bst.anim.delete(n);
         this._applyBuildTransforms();
@@ -669,34 +693,76 @@ export class KangScene {
     const p = this.p, g = this.g;
     if (!p) return;
     this._lastView = name;
-    const xMin = g.stoveOut ? g.stoveX0 : 0;
-    const span = p.roomL - xMin;
-    const cx = (xMin + p.roomL) / 2, cz = p.roomW / 2;
-    const H = Math.max(p.roomH, Math.min(p.chimH, p.roomH + 2.4));
-    const cy = Math.max(0.9, p.roomH * 0.35);
-    const R = Math.max(span, p.roomW, H) * 1.35;
+    this._alignView = true;
+    const f = g.layout;
+    const extra = g.stoveOut ? -g.stoveX0 : 0;
+    const cx = (p.roomL - extra * f.xx) / 2, cz = (p.roomW - extra * f.xz) / 2;
+    const [chimX, chimZ] = toRoom(f, (g.chimX0 + g.chimX1) / 2, g.chimOutlet[2]);
+    const H = Math.max(p.roomH, p.chimH);
+    const cy = H * 0.47;
+    const R = Math.max(f.roomL + extra, f.roomW, H) * 1.35;
+    const localX = (g.kangX0 + g.kangX1) / 2;
+    const [nearX, nearZ] = toRoom(f, localX + 0.35, f.roomW / 2 + R * 0.5);
+    const [targetX, targetZ] = toRoom(f, localX, g.kangW * 0.45);
     const views = {
-      iso: { pos: [cx + R * 0.30, H * 0.95 + R * 0.45, cz + R * 1.25], tgt: [cx, H * 0.32, cz * 0.7] },
+      iso: { pos: [cx + R * 0.30, H * 0.95 + R * 0.45, cz + R * 1.25], tgt: [cx, H * 0.41, cz * 0.7] },
       explode: { pos: [cx + R * 0.55, H * 0.6 + R * 1.05, cz + R * 1.75], tgt: [cx, H * 0.55, cz * 0.7] },
       top: { pos: [cx, R * 1.9, cz + 0.01], tgt: [cx, 0, cz] },
-      front: { pos: [cx, cy * 1.35, cz + R * 1.5], tgt: [cx, cy * 0.7, cz * 0.4] },
-      left: { pos: [-R * 1.35, cy * 1.3, cz + R * 0.35], tgt: [cx, cy * 0.7, cz * 0.7] },
-      right: { pos: [cx + R * 1.35, cy * 1.3, cz + R * 0.35], tgt: [cx, cy * 0.7, cz * 0.7] },
-      inside: { pos: [cx + 0.35, g.slabBottom + 1.35, cz + R * 0.5], tgt: [cx, g.yFloor + 0.12, g.kangW * 0.45] },
-      chimney: { pos: [cx + R * 0.55, p.chimH * 1.05, cz + R * 0.95], tgt: [(g.chimX0 + g.chimX1) / 2, p.chimH * 0.5, 0.2] },
+      front: { pos: [cx, cy * 1.35, cz + R * 1.5], tgt: [cx, cy, cz * 0.4] },
+      left: { pos: [-R * 1.35, cy * 1.3, cz + R * 0.35], tgt: [cx, cy, cz * 0.7] },
+      right: { pos: [cx + R * 1.35, cy * 1.3, cz + R * 0.35], tgt: [cx, cy, cz * 0.7] },
+      inside: { pos: [nearX, g.slabBottom + 1.35, nearZ], tgt: [targetX, g.yFloor + 0.12, targetZ] },
+      chimney: { pos: [cx + R * 0.55, p.chimH * 1.05, cz + R * 0.95], tgt: [chimX, p.chimH * 0.5, chimZ] },
     };
     const v = views[name] || views.iso;
-    this._camTo(v.pos, v.tgt, instant);
+    this._camTo(v.pos, v.tgt, instant, name);
   }
 
-  focus(pos, tgt) { this._camTo(pos, tgt, false); }
+  focus(pos, tgt) {
+    this._alignView = false;
+    this._camTo(pos, tgt, false);
+  }
 
-  _camTo(pos, tgt, instant) {
+  focusLocal(pos, tgt) {
+    const point = ([x, y, z]) => {
+      const [u, v] = toRoom(this.g.layout, x, z);
+      return [u, y, v];
+    };
+    this.focus(point(pos), point(tgt));
+  }
+
+  _camTo(pos, tgt, instant, view) {
     const to = { p: new THREE.Vector3(...pos), t: new THREE.Vector3(...tgt) };
+    if (view && view !== 'inside' && view !== 'chimney') {
+      // 宽炕或窄屏时沿镜头轴后退，确保所有构件落在视锥内。局部特写保持原倍率。
+      const direction = to.p.clone().sub(to.t).normalize();
+      const right = new THREE.Vector3().crossVectors(this.camera.up, direction).normalize();
+      const up = new THREE.Vector3().crossVectors(direction, right);
+      const tanY = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) * 0.94;
+      const tanX = tanY * this.camera.aspect;
+      const point = new THREE.Vector3();
+      const explode = view === 'explode' ? 1 : this.state.explode;
+      let distance = to.p.distanceTo(to.t);
+      const { roomL, roomW } = this.g.layout;
+      const floor = { group: 'room', x0: this.g.stoveOut ? this.g.stoveX0 - 0.35 : -ROOM_WALL_T,
+        x1: roomL + ROOM_WALL_T, y0: -0.08, y1: 0, z0: -ROOM_WALL_T, z1: roomW + ROOM_WALL_T };
+      const bounds = ['iso', 'top', 'explode'].includes(view) ? [...this.g.boxes, floor] : this.g.boxes;
+      for (const b of bounds) {
+        const [dx, dy, dz] = EXPLODE[b.group];
+        for (const x of [b.x0, b.x1]) for (const y of [b.y0, b.y1]) for (const z of [b.z0, b.z1]) {
+          const [u, v] = toRoom(this.g.layout, x + dx * explode, z + dz * explode);
+          point.set(u, y + dy * explode, v).sub(to.t);
+          const frame = Math.max(Math.abs(point.dot(right)) / tanX, Math.abs(point.dot(up)) / tanY);
+          distance = Math.max(distance, point.dot(direction) + frame);
+        }
+      }
+      to.p.copy(to.t).addScaledVector(direction, distance);
+    }
     if (instant) {
       this.camera.position.copy(to.p);
       this.controls.target.copy(to.t);
       this.controls.update();
+      this._invalidate();
       this.animTarget = null;
       return;
     }
@@ -712,11 +778,12 @@ export class KangScene {
     this.state.xray = !!v.xray;
     this.applyState();
     if (v.cam) this.setView(v.cam);
-    else if (v.pos) this.focus(v.pos, v.tgt);
+    else if (v.pos) this.focusLocal(v.pos, v.tgt);
     this.highlight = new Set(step.highlight || []);
   }
 
   clearStep() {
+    this._invalidate();
     this.highlight = new Set();
     for (const m of Object.values(this.M)) {
       if (!m.emissive) continue;
@@ -729,6 +796,31 @@ export class KangScene {
   // ---------------- 热成像 ----------------
   get displayedHeatMean() {
     return THREE.MathUtils.lerp(this.p.indoorT, this.simulatedSurfaceMean, this.state.heatT);
+  }
+
+  updateSimulation(mean) {
+    this.simulatedSurfaceMean = mean;
+    if (this.state.heat) {
+      this._applyHeat();
+      this._invalidate();
+    }
+  }
+
+  _applyHeat() {
+    if (!this.heatMesh) return;
+    const s = this.state;
+    const surface = ['finish', 'plaster', 'slab'].find(name => this.getLayerVisible(name));
+    this.heatMesh.visible = s.heat && s.season === 'winter' && !!surface;
+    if (!this.heatMesh.visible) return;
+    const group = this.groups[surface];
+    this.heatMesh.position.y = group.children[0].userData.box.y1 + group.position.y + 0.006;
+    this.heatMesh.material.opacity = s.xray ? 0.55 : 1;
+    const mean = this.displayedHeatMean;
+    if (this._lastHeatMean !== mean || this._lastIndoorT !== this.p.indoorT) {
+      this._updateHeat(mean);
+      this._lastHeatMean = mean;
+      this._lastIndoorT = this.p.indoorT;
+    }
   }
 
   _updateHeat(mean) {
@@ -772,16 +864,21 @@ export class KangScene {
         if (na < 1) moving = true;
       }
       this._applyBuildTransforms();
+      this._applyHeat();
+      this._invalidate(true);
       if (!moving) this.bst.anim.clear();
     }
 
     if (this.p) {
-      this._dollhouse();
       const burning = s.season === 'winter';
       const on = s.fire && burning;
+      const showVent = !burning && this.ventPts.length > 0 && (s.xray || this._slabHidden() || s.labels);
+      if (!this._dirty && !this.animTarget && !on && !showVent && !this.highlight.size) return;
+      this._dollhouse();
       const fb = this.fireBox;
-      this.fire.visible = on;
-      if (on) {
+      this.fire.visible = on && this.groups.stove.visible;
+      if (this.fire.visible) {
+        this.fire.position.set(fb.x, fb.y, fb.z).add(this.groups.stove.position);
         const fl = 0.75 + 0.25 * Math.sin(t * 9) * Math.sin(t * 5.3) + 0.1 * Math.sin(t * 23);
         this.fireLight.intensity = 2.6 * fl;
         this.flames.forEach((sp, i) => {
@@ -795,10 +892,12 @@ export class KangScene {
         this.ember.material.opacity = 0.7 + 0.25 * Math.sin(t * 7);
       }
       this.smoke.forEach((sp, i) => {
-        if (!on || !this.flowPts.length) { sp.material.opacity = 0; return; }
+        sp.visible = on && this.chimney.visible && this.flowPts.length > 0;
+        if (!sp.visible) { sp.material.opacity = 0; return; }
         const ph = (t * 0.32 + i / this.smoke.length) % 1;
         const ct = this.chimTop;
         sp.position.set(ct.x + Math.sin(ph * 5 + i) * 0.12 * ph + ph * 0.25, ct.y + 0.15 + ph * 1.5, ct.z + Math.cos(ph * 4 + i) * 0.1 * ph);
+        sp.position.add(this.chimney.position);
         const sc = 0.22 + ph * 0.9;
         sp.scale.set(sc, sc, 1);
         sp.material.opacity = 0.5 * (1 - ph) * Math.min(1, ph * 6);
@@ -807,7 +906,6 @@ export class KangScene {
       this.flow.visible = showFlow;
       if (showFlow) advanceParticles(this.flowPts, dt);
       // 停火期通风气流：非采暖季且开启透视或隐藏炕面板时可见
-      const showVent = !burning && this.ventPts.length > 0 && (s.xray || this._slabHidden() || s.labels);
       this.vent.visible = showVent;
       if (showVent) advanceParticles(this.ventPts, dt);
       if (this.highlight.size) {
@@ -825,16 +923,21 @@ export class KangScene {
       if (s.labels || s.explode > 0.12) this._projectLabels();
     }
     this.renderer.render(this.scene, this.camera);
+    this.onRendered?.();
+    this._dirty = false;
   }
 
   // 相机在墙外时自动隐藏该墙（"娃娃屋"透视）
   _dollhouse() {
     const c = this.camera.position;
-    const p = this.p;
-    this.walls.back.visible = c.z > -0.02;
-    this.walls.left.visible = c.x > -0.02;
-    this.walls.right.visible = c.x < p.roomL + 0.02;
-    if (this.ceilingMesh) this.ceilingMesh.visible = this.state.ceiling && c.y < p.roomH;
+    const f = this.g.layout;
+    const [x, z] = toLocal(f, c.x, c.z);
+    const visible = { back: z > -0.02, front: z < f.roomW + 0.02, left: x > -0.02, right: x < f.roomL + 0.02 };
+    for (const [side, wall] of Object.entries(this.walls)) {
+      if (wall.visible !== visible[side]) this._invalidate(true);
+      wall.visible = visible[side];
+    }
+    if (this.ceilingMesh) this.ceilingMesh.visible = this.state.ceiling && c.y < this.p.roomH;
   }
 
   _slabHidden() { const gr = this.groups.slab; return gr && !gr.visible; }
@@ -846,7 +949,7 @@ export class KangScene {
       v.copy(l.pos);
       const gr = this.groups[l.group];
       if (gr) v.add(gr.position);
-      v.project(this.camera);
+      v.applyMatrix4(this.root.matrixWorld).project(this.camera);
       if (v.z > 1 || v.z < -1) { l.el.style.opacity = '0'; continue; }
       l.el.style.opacity = gr && !gr.visible ? '0' : '1';
       l.el.style.transform = `translate(-50%,-50%) translate(${((v.x + 1) / 2 * w).toFixed(1)}px,${((1 - v.y) / 2 * h).toFixed(1)}px)`;
@@ -858,10 +961,13 @@ export class KangScene {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    if (this._alignView && !this.animTarget) this.setView(this._lastView, true);
+    this._invalidate();
   }
 
   screenshot() {
-    this.renderer.render(this.scene, this.camera);
+    this._invalidate();
+    this._tick();
     return this.renderer.domElement.toDataURL('image/png');
   }
 }

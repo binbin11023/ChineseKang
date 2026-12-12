@@ -13,15 +13,15 @@
     <span class="logo">🔥</span>
     <div>
       <h1>火炕设计器</h1>
-      <p>输入气候区、房间尺寸与进出火口，实时生成三维模型、施工图、材料清单、四季用法与分步做法</p>
+      <p>方案仅供参考，施工前请专业人员现场复核。</p>
     </div>
   </div>
   <div class="top-actions">
     <label class="preset-lbl">预设方案
       <select id="preset">
         <option value="">— 选择预设 —</option>
-        <option value="std">南方标准卧室 3.6×3.3m（推荐）</option>
-        <option value="outdoor">室外灶 · 卧室无明火（更安全）</option>
+        <option value="std">南方标准卧室 3.6×3.3m（示例）</option>
+        <option value="outdoor">室外灶 · 卧室无明火</option>
         <option value="small">小卧室 3.0×2.7m</option>
         <option value="big">大房间 4.5×3.9m</option>
         <option value="elder">老人房 3.3×3.0m · 架空炕</option>
@@ -31,19 +31,23 @@
         <option value="dongbei">东北房 4.2×3.9m · 花洞式厚保温</option>
       </select>
     </label>
+    <button id="btnProjects" aria-haspopup="dialog" title="保存、管理和对比我的方案">保存与对比</button>
     <button id="btnReset" class="ghost">恢复默认</button>
+    <button id="btnImport" class="ghost">导入设计</button>
     <button id="btnExport" class="ghost">导出设计</button>
     <button id="btnBuild" class="build">🧱 从零开始搭建</button>
     <button id="btnPrint" class="primary">打印施工说明书</button>
   </div>
 </header>
+<div id="storageWarning" role="alert" hidden>浏览器无法保存当前方案。离开页面前请导出设计 JSON，方便下次导入。</div>
 
 <main class="layout">
   <!-- ============ 左侧：参数 ============ -->
   <aside class="side left" id="paramsPane">
     <div class="pane-head">
       <h2>参数</h2>
-      <span class="hint">改任意一项，模型与清单实时更新</span>
+      <span class="hint">实时更新</span>
+      <button id="btnLayout" class="tbtn">户型与门窗</button>
       <button id="paramsToggle" class="ghost" aria-controls="formRoot geomWarn" aria-expanded="false">展开参数</button>
     </div>
     <div id="formRoot"></div>
@@ -65,17 +69,17 @@
       </div>
       <div class="tgroup">
         <span class="tlabel">展开</span>
-        <input type="range" id="explode" min="0" max="100" value="0">
+        <input type="range" id="explode" aria-label="展开程度" min="0" max="100" value="0">
         <output id="explodeOut">0%</output>
         <button id="btnExplodeAnim" class="tbtn">▶ 演示</button>
       </div>
       <div class="tgroup">
         <span class="tlabel">剖切</span>
-        <select id="cutAxis">
+        <select id="cutAxis" aria-label="剖切方向">
           <option value="z">前后剖（Z）</option>
           <option value="x">左右剖（X）</option>
         </select>
-        <input type="range" id="cutPos" min="0" max="100" value="50">
+        <input type="range" id="cutPos" aria-label="剖切位置" min="0" max="100" value="50">
         <label class="chk"><input type="checkbox" id="cutOn"> 启用</label>
       </div>
       <div class="tgroup">
@@ -95,6 +99,7 @@
           <button data-season="summer" class="tbtn">☀️ 夏</button>
           <button data-season="autumn" class="tbtn">🍂 秋</button>
         </div>
+        <button id="btnMeasure" class="tbtn" aria-controls="dimensions" aria-pressed="false">尺寸与测距</button>
       </div>
       <div class="tgroup">
         <span class="tlabel">图层</span>
@@ -103,6 +108,10 @@
     </div>
 
     <div class="canvas-wrap">
+      <div id="fallbackView" hidden>
+        <p>当前浏览器无法启用 WebGL 2，已切换到平面图。点击图纸可放大查看。</p>
+        <button id="fallbackPlan" aria-label="放大火炕平面图"></button>
+      </div>
       <div id="canvas3d"></div>
       <div id="labels3d"></div>
       <div class="heat-legend" id="heatLegend" hidden>
@@ -115,6 +124,19 @@
         <span>沿烟道的局部温差为示意。</span>
       </div>
       <div class="canvas-note" id="canvasNote"></div>
+      <div id="dimensions" hidden>
+        <div class="dim-tools" role="group" aria-label="尺寸与测距">
+          <button class="tbtn" data-measure="kang">炕体</button>
+          <button class="tbtn" data-measure="room">房间</button>
+          <button class="tbtn" data-measure="stove">灶与烟囱</button>
+          <button class="tbtn" data-measure="openings">门窗</button>
+          <button class="tbtn" data-measure="distance">两点测距</button>
+          <button class="tbtn" id="dimClose" aria-label="退出尺寸与测距">×</button>
+        </div>
+        <svg aria-hidden="true"></svg>
+        <div class="dim-tags"></div>
+        <div class="dim-status"><span role="status"></span><button id="dimClear" class="tbtn" hidden>重测</button></div>
+      </div>
     </div>
 
     <div class="stepbar" id="stepBar" hidden>
@@ -145,7 +167,7 @@
   <aside class="side right">
     <nav class="tabs" id="tabs">
       <button data-tab="overview" class="active">概览</button>
-      <button data-tab="checks">校验</button>
+      <button data-tab="checks">校验<span id="warnCount" hidden></span></button>
       <button data-tab="bom">造价</button>
       <button data-tab="draw">图纸</button>
       <button data-tab="steps">步骤</button>
@@ -158,13 +180,39 @@
 
 <div id="printable" aria-hidden="true"></div>
 
-<dialog id="exportDlg">
+<dialog id="projectsDlg"></dialog>
+<dialog id="calibrationDialog" class="calibration-dialog" aria-labelledby="calibrationTitle"></dialog>
+<dialog id="dimensionDialog" aria-labelledby="dimTitle">
+  <form>
+    <h3 id="dimTitle">修改尺寸</h3>
+    <p id="dimHelp" class="dlg-sub"></p>
+    <label>新尺寸（m） <input id="dimValue" type="number" required aria-describedby="dimHelp"></label>
+    <div class="dlg-foot">
+      <button type="button" id="dimCancel" class="ghost">取消</button>
+      <button type="submit" class="primary">应用尺寸</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="importDlg" aria-labelledby="importTitle">
+  <form id="importForm">
+    <h3 id="importTitle">导入设计</h3>
+    <p class="dlg-sub">请选择本工具导出的 JSON 文件。载入后将替换参数、报价、选购项、步骤进度和测温记录，图纸和预算会重新计算。文件只在本机读取。</p>
+    <input id="importFile" type="file" accept=".json,application/json" aria-label="设计文件" required>
+    <p id="importStatus" role="status"></p>
+    <div class="dlg-foot">
+      <button id="importCancel" type="button" class="ghost">取消</button>
+      <button id="importApply" type="submit" class="primary" disabled>载入设计</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="exportDlg" aria-labelledby="exportTitle">
   <form method="dialog">
-    <h3>导出设计</h3>
-    <p class="dlg-sub">导出内容可直接交给施工队。</p>
+    <h3 id="exportTitle">导出设计</h3>
+    <p class="dlg-sub">设计文件仅供参考。施工前请专业人员现场复核。</p>
     <div class="dlg-list">
-      <button value="json" class="dlg-btn"><b>设计参数（JSON）</b><span>保存当前参数、尺寸和估算总价</span></button>
+      <button value="json" class="dlg-btn"><b>设计参数（JSON）</b><span>包含户型、报价和测温记录，可导入继续编辑</span></button>
       <button value="csv" class="dlg-btn"><b>材料清单（CSV）</b><span>可用 Excel 打开</span></button>
+      <button value="measurements" class="dlg-btn" hidden><b>测温记录（CSV）</b><span>仅导出原始测温值，可重新载入校准</span></button>
       <button value="svg-plan" class="dlg-btn"><b>平面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-a" class="dlg-btn"><b>纵剖面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-b" class="dlg-btn"><b>横剖面图（SVG）</b><span>矢量图，可打印</span></button>
@@ -197,7 +245,7 @@
   <div id="drawDlgBody" class="drawdlg-body"></div>
 </dialog>
 
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
 <div id="errbar" class="errbar" hidden></div>
 
 <script>
@@ -205,7 +253,7 @@ window.addEventListener('error', function (e) {
   var b = document.getElementById('errbar');
   if (!b) return;
   b.hidden = false;
-  b.innerHTML = '<b>页面出错：</b>' + (e.message || 'unknown') + (e.filename ? ' <span>(' + (e.filename.split('/').pop()) + ':' + e.lineno + ')</span>' : '');
+  b.textContent = '页面出错：' + (e.message || 'unknown') + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '');
 });
 </script>
 <script src="assets/app.js"></script>

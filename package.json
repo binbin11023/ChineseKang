@@ -2,12 +2,14 @@
   "name": "ganzhou-kang",
   "version": "1.0.0",
   "description": "赣州火炕动态设计工具",
-  "main": "index.js",
   "scripts": {
     "build": "node build.mjs",
     "start": "node build.mjs && node serve.mjs",
     "serve": "node serve.mjs",
-    "check": "node test/t1.mjs && node --test test/budget.mjs test/design.mjs"
+    "test": "node --test test/budget.mjs test/design.mjs test/params.mjs test/scene.mjs test/server.mjs test/projects.mjs test/calibration.mjs test/dimensions.mjs test/layout.mjs",
+    "check": "node test/t1.mjs && npm test",
+    "test:ui": "node test/workflow.mjs && node test/advanced.mjs && node test/ui.mjs",
+    "test:stove": "node test/stove-switch.mjs"
   },
   "keywords": [],
   "author": "",

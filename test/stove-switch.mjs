@@ -1,6 +1,6 @@
 // node test/stove-switch.mjs   使用本地离线包和 Chrome，可用 CHROME_PATH 指定浏览器。
 import assert from 'node:assert/strict';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser } from './browser.mjs';
 import { sizeRegressionCases } from './sizes.mjs';
 
 async function checkSize(size) {
@@ -144,10 +144,7 @@ async function checkFlue(browser, flueType) {
   await context.close();
 }
 
-const browser = await puppeteer.launch({
-  ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-  headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-});
+const browser = await launchBrowser();
 try {
   await Promise.all(['huidong', 'zhidong', 'huadong'].map(flueType => checkFlue(browser, flueType)));
   console.log('630 组均通过：冬季点火和停火通风分别往返切换，室内各暂停 90 组，切回室外各有 630 组到达筒口。');

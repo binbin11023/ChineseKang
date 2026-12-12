@@ -1,25 +1,12 @@
 // 先启动本地服务。复用截图工具的可选依赖 puppeteer-core，可用 CHROME_PATH 指定浏览器。
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import puppeteer from 'puppeteer-core';
+import { launchBrowser, url } from './browser.mjs';
 import { heatRamp, heatScalePosition } from '../src/textures.js';
 
-const url = process.argv[2] || 'http://127.0.0.1:8765/';
-const executablePath = [
-  process.env.CHROME_PATH,
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/usr/bin/google-chrome', '/usr/bin/chromium',
-].find(path => path && existsSync(path));
-assert.ok(executablePath, '请用 CHROME_PATH 指定 Chrome 或 Edge');
-const browser = await puppeteer.launch({
-  executablePath, headless: true,
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-});
+const browser = await launchBrowser();
 const downloads = await mkdtemp(join(tmpdir(), 'kang-ui-'));
 try {
   const page = await browser.newPage();

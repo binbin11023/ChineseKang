@@ -28,6 +28,9 @@ for (const type of ['luodi', 'jiakong']) {
         assert.equal(bom.some(i => i.key === 'shelter'), stovePos === 'out');
         assert.equal(bom.some(i => i.key === 'precast'), slabType === 'precast');
         assert.equal(bom.some(i => i.key === 'baseConcrete'), type === 'jiakong');
+        assert.equal(bom.find(i => i.key === 'cleanDoor').qty, g.boxes.filter(b => b.id === 'cleanout').length);
+        assert.equal(bom.find(i => i.key === 'cleanDoor').amount, 40, '清扫口门只计图中的一扇');
+        assert.equal(bom.find(i => i.key === 'ventCover')?.qty ?? 0, type === 'jiakong' ? 2 : 0);
         assert.equal(bom.find(i => i.key === 'summerMat').included, false);
         const beams = g.boxes.filter(b => b.group === 'kangWall' && b.x0 === g.kangX0 && b.x1 === g.inX0);
         const entry = (g.portZ0 + g.portZ1) / 2;

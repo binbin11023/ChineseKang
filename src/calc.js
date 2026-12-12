@@ -29,7 +29,7 @@ export function compute(p, g) {
   const res = {};
 
   // ============ A. 房间需热量 ============
-  const dT = Math.max(1, p.indoorT - p.outdoorT);
+  const dT = Math.max(0, p.indoorT - p.outdoorT);
   const winArea = p.windowW * p.windowH;
   const wallArea = 2 * (p.roomL + p.roomW) * p.roomH - winArea;
   const roofArea = p.roomL * p.roomW;
@@ -153,7 +153,7 @@ export function compute(p, g) {
   const seasonFuelCost = kgNeedDay * heatDays * fuelPrice;
   const elecCost = 1.5 * 10 * 0.62 * heatDays;                     // 1.5kW 电暖器 每天 10h
   res.econ = { E_need_day, E_give_day, kgNeedDay, kgGiveDay: p.feedKg * p.burns, roomFrac,
-    balance: E_give_day / E_need_day, heatDays, fuelPrice, seasonFuelCost, elecCost };
+    balance: E_need_day > 0 ? E_give_day / E_need_day : null, heatDays, fuelPrice, seasonFuelCost, elecCost };
 
   // ============ H. 升温与燃料预测 ============
   res.forecast = forecast(p, res);
@@ -174,12 +174,12 @@ function outdoorAt(p, hour) {
 }
 
 // 炕体传给房间的热量同时从炕体扣除。三个模拟均以一分钟为步长。
-function thermalMinute(model, Tk, Tr, Tout, on) {
+function thermalMinute(model, Tk, Tr, Tout, load) {
   const transfer = model.kangRoomUA * (Tk - Tr);
   const loss = model.UA * (Tr - Tout);
   return [
-    Math.max(model.minT, Tk + ((on ? model.QkW : 0) - transfer) * 60 / model.Ckang),
-    Math.max(model.minT, Tr + (transfer + (on ? model.QstoveW : 0) - loss) * 60 / model.Croom),
+    Math.max(model.minT, Tk + (load * model.QkW - transfer) * 60 / model.Ckang),
+    Math.max(model.minT, Tr + (transfer + load * model.QstoveW - loss) * 60 / model.Croom),
   ];
 }
 
@@ -197,30 +197,40 @@ function simulate(p, g, inp) {
   const winArea = p.windowW * p.windowH;
   const UA = env.wallK * (2 * (p.roomL + p.roomW) * p.roomH - winArea) + env.roofK * p.roomL * p.roomW
     + 0.8 * p.roomL * p.roomW + env.winK * winArea + 0.28 * 1.005 * RHO_STD * p.ach * V;
-  const model = { Ckang, Croom, UA, QkW, QstoveW, minT: p.outdoorT,
+  let Tk = p.indoorT - 2;
+  let Tr = p.indoorT - 3;
+  // 夜间室外温度可低于设计均温。用均温限幅会在低投料时凭空补热。
+  const minT = Math.min(Tk, Tr, p.outdoorT - (p.outSwing || 0));
+  const model = { Ckang, Croom, UA, QkW, QstoveW, minT,
     kangRoomUA: Kk * kangArea + 1.5 * sideArea * 0.6 };
 
   const starts = { 1: [17], 2: [6, 17], 3: [6, 12, 18], 4: [6, 11, 16, 21] }[p.burns]
     || Array.from({ length: p.burns }, (_, i) => (6 + i * (16 / p.burns)) % 24);
 
-  const dt = 60;                 // s
+  // 每批燃料各自贡献 burnH 小时的功率。重叠时按批次相加，跨午夜的部分计入次日。
+  const fire = Array(24 * 60).fill(0);
+  const duration = p.burnH * 60;
+  for (const start of starts) {
+    const first = Math.round(start * 60);
+    for (let j = 0; j < duration; j++) fire[(first + j) % fire.length] += Math.min(1, duration - j);
+  }
+
   const days = 4;
-  const N = days * 24 * 60;
-  let Tk = p.indoorT - 2;
-  let Tr = p.indoorT - 3;
-  const series = { t: [], Tk: [], Tr: [], fire: [] };
+  const N = days * fire.length;
+  const series = { t: [], Tk: [], Tr: [] };
+  let startTk, startTr;
   for (let i = 0; i < N; i++) {
-    const h = (i * dt / 3600) % 24;
-    let on = false;
-    for (const s of starts) {
-      const e = s + p.burnH;
-      if (h >= s && h < e) { on = true; break; }
-      if (e > 24 && h < e - 24) { on = true; break; }
+    const minute = i % fire.length;
+    const h = minute / 60;
+    // t 和 fire 对应分钟起点，Tk 和 Tr 存的是分钟末值。单独保留第 4 天零点。
+    if (i === N - fire.length) {
+      startTk = Tk;
+      startTr = Tr;
     }
-    [Tk, Tr] = thermalMinute(model, Tk, Tr, outdoorAt(p, h), on);
-    if (i >= (days - 1) * 24 * 60) {
-      series.t.push((i - (days - 1) * 24 * 60) * dt / 3600);
-      series.Tk.push(Tk); series.Tr.push(Tr); series.fire.push(on ? 1 : 0);
+    [Tk, Tr] = thermalMinute(model, Tk, Tr, outdoorAt(p, h), fire[minute]);
+    if (i >= N - fire.length) {
+      series.t.push(h);
+      series.Tk.push(Tk); series.Tr.push(Tr);
     }
   }
   const aTk = series.Tk, aTr = series.Tr;
@@ -229,7 +239,7 @@ function simulate(p, g, inp) {
   const okHours = aTk.filter((v) => v >= 35).length / 60;
   const comfortHours = aTr.filter((v) => v >= 12).length / 60;
   return {
-    t: series.t, Tk: series.Tk, Tr: series.Tr, fire: series.fire, starts,
+    t: series.t, Tk: series.Tk, Tr: series.Tr, startTk, startTr, fire, starts,
     statK: sk, statR: sr, okHours, comfortHours, Kk, sideArea, ...model,
   };
 }
@@ -247,10 +257,10 @@ function forecast(p, res) {
   const T0 = Tk;
   const marks = [25, 30, 35, p.surfT];
   const reach = {};
-  const curve = [];
+  const curve = [[0, Tk, Tr]];
   let rate1h = 0;
   for (let i = 0; i < 36 * 60; i++) {
-    [Tk, Tr] = thermalMinute(s, Tk, Tr, p.outdoorT, true);
+    [Tk, Tr] = thermalMinute(s, Tk, Tr, p.outdoorT, 1);
     const h = (i + 1) * dt / 3600;
     for (const m of marks) if (reach[m] === undefined && Tk >= m) reach[m] = h;
     if (Math.abs(h - 1) < 1e-6) rate1h = Tk - T0;
@@ -261,42 +271,39 @@ function forecast(p, res) {
 
   // —— 单次烧火（取稳态第 4 天的最后一次烧火）——
   const n = s.t.length;
-  let fStart = -1, fEnd = -1;
-  for (let i = n - 1; i >= 0; i--) {
-    if (s.fire[i]) { if (fEnd < 0) fEnd = i; fStart = i; }
-    else if (fEnd >= 0) break;
+  // 相邻批次可能连续或重叠，不能从点火区间倒推末次投料时刻。
+  // 数组保存每分钟末的温度，基准应取投料前一分钟的末值。
+  const first = Math.round(s.starts[s.starts.length - 1] * 60);
+  const end = first + Math.ceil(p.burnH * 60);
+  const startK = s.Tk[first - 1];
+  let peak = Math.max(...s.Tk.slice(first - 1, end));
+  const last = Math.min(end, n) - 1;
+  Tk = s.Tk[last];
+  Tr = s.Tr[last];
+  for (let minute = n; minute < end; minute++) {
+    [Tk, Tr] = thermalMinute(s, Tk, Tr, outdoorAt(p, minute / 60), s.fire[minute - n]);
+    peak = Math.max(peak, Tk);
   }
-  let peak = fStart >= 0 ? s.Tk[fStart] : s.statK.max;
-  if (fStart >= 0) for (let i = fStart; i < n; i++) peak = Math.max(peak, s.Tk[i]);
   let holdMinutes = 0;
-  if (fEnd >= 0) {
-    // 数组保存的是该分钟末的温度。如末次燃烧跨过午夜，先算到真正停火的时刻。
-    let minute = fEnd + 1;
-    Tk = s.Tk[fEnd];
-    Tr = s.Tr[fEnd];
-    while (minute >= n && minute < 2 * n && s.fire[minute - n]) {
-      [Tk, Tr] = thermalMinute(s, Tk, Tr, outdoorAt(p, minute / 60), true);
-      peak = Math.max(peak, Tk);
-      minute++;
-    }
-    for (let k = 0; k < 24 * 60 && Tk >= 25; k++) {
-      const previous = Tk;
-      [Tk, Tr] = thermalMinute(s, Tk, Tr, outdoorAt(p, (minute + k) / 60), false);
-      // 在跨过 25℃ 的最后一分钟内线性插值。
-      holdMinutes += Tk < 25 ? (previous - 25) / (previous - Tk) : 1;
-    }
+  for (let k = 0; k < 24 * 60 && Tk >= 25; k++) {
+    const previous = Tk;
+    [Tk, Tr] = thermalMinute(s, Tk, Tr, outdoorAt(p, (end + k) / 60), 0);
+    // 在跨过 25℃ 的最后一分钟内线性插值。
+    holdMinutes += Tk < 25 ? (previous - 25) / (previous - Tk) : 1;
   }
-  const riseK = fStart >= 0 ? peak - s.Tk[fStart] : 0;
+  const riseK = peak - startK;
 
   // —— 燃料 ——
   const fuelPrice = res.econ.fuelPrice;
   const perDay = p.feedKg * p.burns;
   const HD = heatDaysOf(p);
   const perSeason = perDay * HD;
+  // 单价先转成分，半公斤投料遇到半分时，各视图统一四舍五入。
+  const costSeason = Math.round(perSeason * Math.round(fuelPrice * 100)) / 100;
   return {
     cold: { reach, tTarget, firstKg, rate1h, curve, startT: T0 },
     burn: { riseK, peakT: peak, holdH: holdMinutes / 60, holdAllDay: holdMinutes === 24 * 60, burnH: p.burnH },
-    fuel: { perBurn: p.feedKg, perDay, perSeason, costSeason: perSeason * fuelPrice, fuelPrice, heatDays: HD, firstKg },
+    fuel: { perBurn: p.feedKg, perDay, perSeason, costSeason, fuelPrice, heatDays: HD, firstKg },
     room: { ...s.statR, comfortHours: s.comfortHours },
   };
 }
@@ -308,16 +315,26 @@ function buildChecks(p, g, res) {
   const record = (title, level, value, req, note) => c.push({ title, level, value, req, note });
   const add = (title, ok, value, req, note) => record(title, ok ? 'ok' : 'warn', value, req, note);
 
-  add('平面布局边界', !g.layoutWarnings.length, g.layoutWarnings.join('、') || '各部件均在设计区域内',
-    '按房间净尺寸及灶台、烟囱的室内外位置核对', '尺寸按构件最终位置计算。越界时请调整房间或构件尺寸。');
+  const layoutIssues = g.layout.door ? g.layoutWarnings : [...g.layoutWarnings, '房门无法自动避开构件，未布置房门'];
+  add('平面布局边界', !layoutIssues.length, layoutIssues.join('、') || '各部件均在设计区域内',
+    '核对房间净尺寸、门窗开口和设备位置', '越界或重叠时请调整尺寸或位置。房门按向内开启 90° 检查。');
+  if (g.clearanceWarnings.length) {
+    record('进出烟口净空', 'warn', g.clearanceWarnings.join('、'), '模型中的开口与烟道应有重叠净空',
+      '当前几何无法生成完整烟气路径。热工估算未模拟堵塞，请先复核尺寸。');
+  }
+  if (res.sim.fire.some(load => load > 1)) {
+    record('燃烧时段重叠', 'info', `每天 ${p.burns} 次，每次 ${p.burnH} 小时`, '各批燃料按各自的燃烧时长计入',
+      '模拟按批次叠加重叠时段的热量。末次投料后的升温也包括前一批尚未释放完的热量。');
+  }
   add('烟道高度', p.flueH >= 0.18 && p.flueH <= 0.40, `${r3(p.flueH * 1000)} mm`, '180~400 mm（JGJ/T 358-2015）',
     p.flueH < 0.18 ? '过低：阻力大、积灰快，清掏困难。' : p.flueH > 0.40 ? '过高：炕面板跨度过大、易开裂，且升温变慢。' : '符合规范。');
   add('烟道坡度', g.slope >= 0.005, `${r1(g.slope * 1000)}‰（总抬升 ${r1(g.riseTotal * 1000)} mm）`, '≥5‰，烟囱侧高于灶台侧',
     g.slope < 0.005 ? '坡度不足，烟气易滞留、积灰。' : `施工时把烟道底面做成斜的，烟囱一端比灶台一端高约 ${r1(g.riseTotal * 1000)}mm。`);
   add('进火口上檐距炕面板底', p.inTopGap >= 0.05 && p.inTopGap <= 0.10, `${r3(p.inTopGap * 1000)} mm`, '50~100 mm',
     '留出这层"火舌"空间，可避免烟气一进炕就冲刷板底、局部过热开裂。');
-  add('灶台高度', g.stoveH >= 0.40 && g.stoveH <= 0.60, `${r3(g.stoveH * 1000)} mm`, '本模型采用 400~600 mm 的设计范围',
-    g.stoveH < 0.40 ? '灶台太矮，弯腰做饭累。' : g.stoveH > 0.60 ? '灶台偏高，建议降低炕面或改用矮灶。' : '符合规范。');
+  const stoveHeightMm = r3(g.stoveH * 1000);
+  add('灶台高度', stoveHeightMm >= 400 && stoveHeightMm <= 600, `${stoveHeightMm} mm`, '本模型采用 400~600 mm 的设计范围',
+    stoveHeightMm < 400 ? '灶台低于设计范围。' : stoveHeightMm > 600 ? '灶台高于设计范围。' : '符合设计范围。');
   add('喉眼（进火口）流速', res.flue.v_throat >= 0.08 && res.flue.v_throat <= 0.60, `${r3(res.flue.v_throat)} m/s`, '经验区间 0.08~0.60 m/s',
     res.flue.v_throat < 0.08 ? '烟气流速过低，容易倒烟、返味。可加大进火口或提高单位时间燃料量。'
       : res.flue.v_throat > 0.60 ? '流速过高，抽力过猛，柴烧得太快、热量被抽走。可缩小进火口或加灶门挡板。' : '流速合理。');
@@ -335,7 +352,7 @@ function buildChecks(p, g, res) {
       : `受烟气热容限制，这是柴灶连炕的正常水平。系统总热效率（含做饭）约 ${r1(res.absorb.sysEta * 100)}%，其中真正进入卧室的约 ${r1(res.absorb.roomEta * 100)}%${g.stoveOut ? '（室外灶少了灶体那 12%）' : ''}。`);
   add('烟囱抽力', res.draft.dP_avail >= res.draft.dP_req * 1.5, `${r1(res.draft.dP_avail)} Pa（阻力 ${r2(res.draft.dP_req)} Pa）`, '抽力 ≥ 1.5 倍系统阻力',
     res.draft.dP_avail < res.draft.dP_req * 1.5 ? '抽力不足，会倒烟。请加高烟囱（高出屋脊 0.5m 以上，总高 ≥3.5m）或减小烟道阻力。'
-      : `抽力充足（富余 ${r1(res.draft.ratio)} 倍）。抽力过强时不必加高烟囱，用灶门挡板和烟道插板调节即可，加高只会浪费热量。`);
+      : `模型估算抽力为阻力的 ${r1(res.draft.ratio)} 倍。实际排烟情况需由专业人员现场复核。`);
   add('烟囱总高', p.chimH >= 3.5, `${r1(p.chimH)} m`, '总高 ≥3.5 m',
     p.chimH < 3.5 ? '设计总高偏低。' : '设计总高达到设定值。');
   record('烟囱口与屋脊高差', 'site', '尚无现场高差数据', '本方案的设计要求为高出屋脊至少 0.5 m',
@@ -346,7 +363,7 @@ function buildChecks(p, g, res) {
   add('炕面昼夜温差', Tk.max - Tk.min <= 25, `${r1(Tk.max - Tk.min)} K（${r1(Tk.min)}~${r1(Tk.max)}℃）`, '≤25 K（蓄热稳定性）',
     Tk.max - Tk.min > 25 ? '昼夜温差大，说明蓄热不足、停火后凉得快。落地炕加厚保温层、或改用回洞式加长烟道可改善。' : '蓄热稳定，停火后能持续放热。');
   add('炕面最高温度', Tk.max <= 60, `${r1(Tk.max)} ℃`, '≤60℃（防烫伤、防开裂）',
-    Tk.max > 60 ? '炕面过烫，会烫伤皮肤并加速炕面开裂。请减少投料量或增加烟道条数。' : '温度安全。');
+    Tk.max > 60 ? '模拟峰值超过参考上限，请复核方案。' : '模拟峰值在参考范围内，局部实际温度需现场确认。');
   add('室温达标小时数（≥12℃）', res.sim.comfortHours >= 18, `${r1(res.sim.comfortHours)} 小时/天`, '≥18 小时/天',
     res.sim.comfortHours < 18 ? `室温达标时间不足。房间平均 ${r1(res.sim.statR.avg)}℃。火炕房间靠辐射取暖，室温 12~16℃ 即可，但低于 12℃ 就偏冷了。可加大火量或做吊顶保温。` : `室温平均 ${r1(res.sim.statR.avg)}℃，可以接受。`);
   record('房间需热量', 'info', `${r1(res.heat.Qneed)} W（${r1(res.heat.perM2)} W/m²）`, '设计工况：室外 ' + p.outdoorT + '℃ / 室内 ' + p.indoorT + '℃',
@@ -443,12 +460,13 @@ function buildBOM(p, g) {
   push('wood', '炕沿木', '松木 100×40', (g.kangL + 0.1) * 0.1 * 0.04, 'm³', '安装前刷桐油防腐');
 
   const miscItems = [
-    ['alarm', '一氧化碳报警器', '带数字显示', g.stoveOut ? 2 : 1, '个', g.stoveOut ? '必装。室外灶也要装——烟道穿墙，接缝漏烟同样会进卧室；灶间再装一个' : '必装。火炕最大的安全风险是 CO 中毒'],
+    ['alarm', '一氧化碳报警器', '带数字显示', g.stoveOut ? 2 : 1, '个', '数量仅用于估价。请根据现场情况和产品说明确定数量与安装位置'],
     ['rainCap', '烟囱防雨帽', '镀锌铁皮或水泥预制', 1, '个', '防止雨水倒灌烟道'],
     ['birdMesh', '烟囱口防鸟网', '镀锌铁丝网 10mm 目', 1, '个', '封炕期防鸟筑巢、防鼠防虫掉进烟道，夏季必须装'],
-    ['damper', '烟道插板阀', '铸铁 200×200', 1, '个', '停火或抽力过强时调节；封炕时全关'],
+    ['damper', '烟道插板阀', '铸铁 200×200', 1, '个', '是否适用及规格需由专业人员现场确认'],
     ['grate', '铸铁炉篦', '配合灶膛尺寸', 1, '个', ''],
-    ['cleanDoor', '清扫口门', '铸铁或铁皮 120×120', 2, '个', '烧炕时封堵；封炕期打开做通风口'],
+    ['cleanDoor', '清扫口门', '铸铁或铁皮 120×120', g.boxes.filter(b => b.id === 'cleanout').length,
+      '个', '按图中清扫口数量估算，架空层通风口盖单独计价'],
     ['pot', '铁锅', 'Φ500 生铁', 1, '口', '若家里已有可省'],
     ['flashing', '屋面泛水', '烟囱根部防水', 1, '项', '烟囱穿屋面处必须做，防止漏水'],
     ['fibre', '麻刀 / 抗裂纤维', '抹面掺料', 3, 'kg', '防止炕面开裂漏烟'],
@@ -466,7 +484,10 @@ function buildBOM(p, g) {
   for (const item of miscItems) push(...item);
   for (const [key, id, name] of [['stoveDoor', 'fireDoor', '灶门'], ['ashDoor', 'ashDoor', '灰坑门']]) {
     const door = g.boxes.find(b => b.id === id);
-    if (door) push(key, name, `${Math.round((door.x1 - door.x0) * 1000)}×${Math.round((door.y1 - door.y0) * 1000)} mm`, 1, '扇', '按当前模型尺寸询价');
+    if (door) {
+      const width = Math.max(door.x1 - door.x0, door.z1 - door.z0);
+      push(key, name, `${Math.round(width * 1000)}×${Math.round((door.y1 - door.y0) * 1000)} mm`, 1, '扇', '按当前模型尺寸询价');
+    }
   }
   const vents = g.boxes.filter(b => b.group === 'cleanout' && b.id.startsWith('vent'));
   if (vents.length) push('ventCover', '架空层通风口盖', '160×100 mm', vents.length, '个', '架空层前侧通风口');

@@ -3,7 +3,10 @@
 set -e
 cd "$(dirname "$0")"
 
-PORT="${1:-8765}"
+if ! command -v node >/dev/null 2>&1; then
+  echo "请先安装 Node.js 18 或更高版本。" >&2
+  exit 1
+fi
 
 # 首次运行：安装依赖并打包
 if [ ! -f assets/app.js ]; then
@@ -12,4 +15,4 @@ if [ ! -f assets/app.js ]; then
   node build.mjs
 fi
 
-node serve.mjs "$PORT"
+exec node serve.mjs "${1:-}"

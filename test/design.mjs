@@ -375,6 +375,9 @@ test('进火口与炕洞没有重叠净空时提示调整尺寸', () => {
   assert.ok(g.portZ0 > g.inZ1);
   assert.equal(g.smokeRoutes.length, 0);
   assert.ok(g.warnings.some(w => w.includes('没有贯通净空')));
+  assert.equal(g.smokePauseReason, '进火口没有贯通净空');
+  assert.equal(g.ventPauseReason, '');
+  assert.equal(compute(p, g).checks.find(c => c.title === '进出烟口净空').level, 'warn');
   assertVentPath(g, DEFAULTS.chimH);
   const long = { ...p, stovePos: 'out', kangL: 4.2 };
   const blocked = derive(long);
@@ -382,6 +385,25 @@ test('进火口与炕洞没有重叠净空时提示调整尺寸', () => {
   assert.equal(blocked.ventHitsRightWall, true, '清扫口起始的通风仍须独立检查右墙');
   assert.deepEqual(blocked.ventFlow, []);
   assertVentPath(derive({ ...long, roomL: 4.6 }), p.chimH);
+});
+
+test('出烟口与找坡垫层相接或重叠时，两种动画都暂停，恢复净空后两者都能通过', () => {
+  const params = { kangL: 3.5, roomL: 5, wallT: 0.25, slope: 0.02 };
+  // 回洞往返共 6m，底面抬升 120mm，出烟口上檐在板底下 50mm。
+  for (const flueH of [0.16, 0.17]) {
+    const { g, checks } = design({ ...params, flueH });
+    assert.ok(g.yFlueMax >= g.outTop - 1e-9);
+    assert.deepEqual(g.smokeRoutes, []);
+    assert.deepEqual(g.ventFlow, []);
+    assert.equal(g.smokePauseReason, '出烟口没有贯通净空');
+    assert.equal(g.ventPauseReason, g.smokePauseReason);
+    assert.equal(checks.find(c => c.title === '进出烟口净空').value, g.smokePauseReason);
+  }
+  const { g, p } = design({ ...params, flueH: 0.18 });
+  assert.equal(g.smokePauseReason, '');
+  assert.equal(g.ventPauseReason, '');
+  assertSmokeRoutes(g, p.chimH);
+  assertVentPath(g, p.chimH);
 });
 
 test('原堵塞的六组花洞式保留清扫口全宽，调高烟囱后仍可排出', () => {
@@ -449,6 +471,27 @@ test('贴墙和室外部件位置合法，进深越界和右侧烟囱分别报�
   assert.deepEqual(deeper.ventFlow, []);
 });
 
+test('窗宽超出后墙时按居中位置提示两侧越界，不影响烟气和通风', () => {
+  const params = { roomL: 2.4, autoKang: true };
+  assert.deepEqual(design({ ...params, windowW: 2.4 }).g.layoutWarnings, []);
+  const { p, g, checks } = design({ ...params, windowW: 3 });
+  assert.deepEqual(g.layoutWarnings, ['窗户超出房间左墙 300 mm', '窗户超出房间右墙 300 mm']);
+  assert.equal(checks.find(c => c.title === '平面布局边界').level, 'warn');
+  assertSmokeRoutes(g, p.chimH);
+  assertVentPath(g, p.chimH);
+});
+
+test('灶高及炕前活动空间正好在上下限时，忽略分层尺寸的浮点误差', () => {
+  for (const [flueH, slabT, plasterT, height] of [[0.35, 0.06, 0.04, 400], [0.45, 0.15, 0.05, 600]]) {
+    const { g, checks } = design({ roomW: 2.4, kangW: 1.8, insT: 0.06, flueH, slabT, plasterT });
+    assert.ok(!g.warnings.some(w => w.includes('活动空间不足')));
+    const stove = checks.find(c => c.title === '灶台高度');
+    assert.equal(stove.value, height + ' mm');
+    assert.equal(stove.level, 'ok');
+  }
+  assert.ok(design({ roomW: 2.3, kangW: 1.8 }).g.warnings.some(w => w.includes('活动空间不足')));
+});
+
 test('烟囱外壁贴右墙时可通行，实际越界时两种动画一起暂停', () => {
   const p = { ...DEFAULTS, flueType: 'zhidong', roomL: 3.64 };
   const flush = derive(p);
@@ -486,6 +529,57 @@ test('末次烧火跨过午夜时，从次日 1 时停火后计时', () => {
   const { forecast } = design({ burns: 1, burnH: 8, feedKg: 15 });
   assert.ok(Math.abs(forecast.burn.holdH - 8.15) < 1 / 60);
   assert.equal(forecast.burn.holdAllDay, false);
+});
+
+// 由第 4 天各分钟的蓄热量变化和散热反算总供热量。第 0 分钟仅有末值，单独补入。
+function assertDailyEnergy({ p, sim: s, econ }) {
+  const stored = (s.Tk.at(-1) - s.Tk[0]) * s.Ckang + (s.Tr.at(-1) - s.Tr[0]) * s.Croom;
+  const lost = s.Tr.slice(0, -1).reduce((sum, temp, i) => {
+    const outdoor = p.outdoorT + p.outSwing * Math.cos(((i + 1) / 60 - 14) / 24 * 2 * Math.PI);
+    return sum + s.UA * (temp - outdoor) * 60;
+  }, 0);
+  const first = s.fire[0] * (s.QkW + s.QstoveW) * 60;
+  assert.ok(Math.abs((stored + lost + first) / 1e6 - econ.E_give_day) < 1e-8);
+}
+
+test('燃烧时段重叠或跨午夜时，每批燃料在模拟中的供热量与每日估算一致', () => {
+  for (const burns of [1, 2, 3, 4]) for (const burnH of [0.5, 3, 5, 6, 7.5, 8]) {
+    const result = design({ burns, burnH, outSwing: 0 });
+    const { sim: s, checks } = result;
+    assert.equal(s.fire.reduce((sum, load) => sum + load, 0), burns * burnH * 60);
+    const overlap = burns === 3 && burnH > 6 || burns === 4 && burnH > 5;
+    assert.equal(checks.some(c => c.title === '燃烧时段重叠'), overlap);
+    assertDailyEnergy(result);
+  }
+});
+
+test('低投料时夜间室温可低于室外日均温，模型无额外热源', () => {
+  const result = design({ feedKg: 0.5, outSwing: 12 });
+  const { sim, p, forecast } = result;
+  assert.ok(sim.statR.min < p.outdoorT);
+  assert.ok(sim.statR.min >= p.outdoorT - p.outSwing);
+  assertDailyEnergy(result);
+  assert.deepEqual(forecast.cold.curve[0], [0, forecast.cold.startT, p.indoorT - 3]);
+});
+
+test('室内外设计温度相等时需热量和按需燃料为零，实际投料费用保留', () => {
+  const { heat, econ, forecast } = design({ indoorT: 10, outdoorT: 10 });
+  assert.equal(heat.Qneed, 0);
+  assert.equal(econ.kgNeedDay, 0);
+  assert.equal(econ.seasonFuelCost, 0);
+  assert.equal(econ.balance, null);
+  assert.equal(forecast.fuel.costSeason, 750);
+  assert.equal(design({ indoorT: 10, outdoorT: 9.5 }).heat.dT, 0.5);
+});
+
+test('连续多次燃烧的升温预测只取末次时段，并计入投料后第 1 分钟', () => {
+  for (const burnH of [0.5, 3, 6]) {
+    const { sim, forecast } = design({ burns: 3, burnH });
+    const start = 18 * 60;
+    const peak = Math.max(...sim.Tk.slice(start, start + burnH * 60));
+    assert.equal(forecast.burn.peakT, peak);
+    assert.equal(forecast.burn.riseK, peak - sim.Tk[start - 1]);
+  }
 });
 
 test('停火时不足 25℃ 为零，满 24 小时仍达标则报告下限', () => {

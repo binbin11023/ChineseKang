@@ -1,6 +1,7 @@
 // 几何推导模块
 // 单位：米。坐标系：x 向右（房间长），z 向后墙=0、向室内为正（房间进深），y 向上。
 // 所有部件最终表示成"盒子"列表，供三维场景和二维图纸共用。
+import { LAYOUT_DEFAULTS, WALL_NAMES, placeOpenings, roomLayout } from './layout.js';
 
 export const FLUE_TYPES = {
   huidong: {
@@ -11,7 +12,7 @@ export const FLUE_TYPES = {
   zhidong: {
     name: '直洞式',
     short: '直洞',
-    desc: '烟气由分烟板分配到各条平行烟道，直行到炕尾汇合后进烟囱。阻力小、升温快、不易倒烟，但炕尾温度偏低、蓄热较弱，适合房间小、烧火时间短的情况。',
+    desc: '烟气由分烟板分配到各条平行烟道，直行到炕尾汇合后进烟囱。实际排烟效果和倒烟风险需现场评估。',
   },
   huadong: {
     name: '花洞式',
@@ -39,7 +40,7 @@ export const CLIMATES = {
       '<b>采暖期短 → 间歇运行。</b>推荐回洞式（倒卷帘）：烟气行程长、蓄热好、停火后凉得慢，最省柴。',
       '<b>防潮是第一位。</b>回南天、梅雨季地面返潮严重，炕底必须满铺防潮层，保温材料必须干燥。',
       '<b>无霜期长、冻土浅。</b>不需要深基础，落地炕即可。',
-      '<b>冬季多逆温。</b>烟囱出口流速低于 0.3 m/s 容易倒灌，烟囱内径不要做大。',
+      '<b>注意倒烟风险。</b>烟囱出口流速为估算值，实际排烟情况需现场复核。',
     ],
     offSeason: '一年有 9~10 个月不烧炕，<b>封炕与通风防潮比烧炕本身更重要</b>——炕洞是空腔，长期封闭在湿热环境里必然发霉、返潮。',
   },
@@ -65,7 +66,7 @@ export const CLIMATES = {
     period: '11 月中 ~ 3 月中',
     cold: '最冷月平均 −5~−1℃，极端最低 −18℃ 左右；空气干燥、雨雪少。',
     focus: [
-      '<b>采暖期长，可以连续烧。</b>一天烧 2~3 次、每次 3~4 小时，炕面温度更容易保持。',
+      '<b>采暖期较长。</b>投料频率和时长只用于比较模拟结果，实际运行需遵循现场方案。',
       '<b>干燥少雨，防潮压力小。</b>防潮层仍要做（防止地面返潮），但不必按南方标准加厚。',
       '<b>保温层可以薄一些。</b>蓄热比保温更重要，落地炕 150~200mm 干土即可。',
       '<b>烟囱要保温。</b>室外段烟囱结露结霜会腐蚀，内壁要勾缝密实。',
@@ -81,7 +82,7 @@ export const CLIMATES = {
     cold: '最冷月平均 −18~−10℃，极端最低 −30℃ 以下；采暖期长达半年。',
     focus: [
       '<b>这是火炕的老家。</b>炕是主采暖设备而非补充，蓄热层要厚（250~300mm），炕面板配筋要足。',
-      '<b>连续烧炕。</b>一天 3 次，每次 4 小时以上，停火时间不能太长。',
+      '<b>注意冬季通风。</b>勿因室外寒冷阻碍进风或排烟。',
       '<b>烟囱必须保温。</b>严寒地区烟囱外壁结霜、结焦很常见，室外段建议做保温或用双层烟道。',
       '<b>冻土深。</b>落地炕的地面必须做在冻土线以下或做防冻胀处理。',
     ],
@@ -97,69 +98,63 @@ export const SEASONS = {
     color: '#c2410c',
     headline: '烧炕、睡炕、控温',
     sleep: [
-      '<b>铺褥子，不要直接睡硬炕面。</b>褥子厚 5~8cm（棉花或褥垫），底下再铺一层炕毡或防潮垫。直接躺砖面既硬又容易受凉。',
-      '<b>头朝外、脚朝里。</b>炕沿一侧空气流通好、CO 报警器也在这一侧；靠里一侧温度高，脚冷的人睡里侧。',
-      '<b>睡前 1~2 小时停火。</b>灶膛里不能留明火过夜——这是 CO 中毒最常见的成因。停火后把烟道插板半关，锁住热量。',
-      '<b>门窗留一条通风缝。</b>哪怕再冷也要留 1~2cm 的缝，尤其是室内灶方案。',
-      '<b>睡前看一眼 CO 报警器。</b>报警器要装在炕沿一侧、离地 1.5m 左右的墙上，不要被被褥挡住。',
+      '<b>先确认燃料完全燃尽。</b>没有明火时，余烬仍可能产生一氧化碳（CO）。有余火或无法确认时，不要入睡，不要为保温限制排烟。',
+      '<b>保持通风和排烟畅通。</b>请专业人员现场核实进风、排烟和烟道气密性。只留窗缝无法保证通风量。',
+      '<b>安装并维护 CO 报警器。</b>按产品说明和当地要求确定位置、测试和更换。CO 无色无味，没闻到烟味或报警器未响都不能排除危险。',
+      '<b>报警或怀疑中毒时，立即撤到室外空气新鲜处。</b>从室外呼叫救援，疑似中毒请拨打 120。未经救援人员确认安全，不要返回。',
+      '留意被褥下的实际温度，避免长时间接触过热的炕面。',
     ],
     temp: [
       ['30~45℃', '舒适区，被褥下体感刚好'],
       ['45~50℃', '偏热，褥子加厚到 8~10cm'],
       ['>55℃', '过烫，必须减火或加褥子'],
-      ['<25℃', '偏凉，检查是否插板没关、烟道积灰'],
+      ['<25℃', '偏凉，勿靠限制排烟保温'],
     ],
     doList: [
-      '先加柴后点火，绝不用汽油、酒精助燃。',
-      '火旺后把灶门挡板关小，让柴慢烧——猛火只会把热量送进烟囱。',
-      '停火前 30 分钟停止加柴，让余火燃尽。',
-      '停火后烟道插板半关，减缓热量从烟囱散失。',
-      '每天开窗通风 10~15 分钟，晾一次被褥。',
+      '请专业人员定期检查灶具、烟囱和烟道，及时处理堵塞、破损和接缝松动。',
+      '发现漏烟、倒烟或排烟异常时，停止使用，撤到室外并求助。经专业人员检查处理后再使用。',
+      '使用前核实设备适用的燃料。投料量和燃烧时长只用于模拟。',
     ],
     dont: [
-      '睡前封火过死，CO 积聚。',
-      '停火后不关插板，炕一夜就凉透。',
-      '直接把湿衣服铺在炕面上烘——水汽全进被褥和室内。',
-      '在炕上放水盆、加湿器——南方冬天本来湿度就够。',
+      '为保温闷火过夜或阻碍排烟。',
+      '仅凭火焰熄灭、闻不到烟味或报警器未响判断安全。',
+      '用报警器代替日常通风和烟道检查。',
     ],
   },
   spring: {
     name: '春季 · 停火封炕',
     tag: '封炕',
     color: '#7a8b99',
-    headline: '彻底清灰、封闭烟道',
-    when: '连续 5 天室外最低温 > 8℃ 后即可停火（南方约 2 月中下旬）',
+    headline: '停用前确认无余火，检查积灰和防潮措施',
+    when: '采暖季结束、准备长期停用时',
     doList: [
-      '<b>等炕凉透再动手。</b>停火后至少晾 2~3 天，炕面降到室温再清灰。',
-      '<b>彻底清灰。</b>从清扫口把炕洞里的灰掏干净，再从烟囱底部回风洞掏一次。残灰吸潮后板结，下个冬天会堵烟道。',
-      '<b>灶膛、灰坑清干净。</b>炉篦上的灰渣敲掉，灶门挡板取下洗净。',
-      '<b>烟道插板全关。</b>这是封炕的关键一步——插板全关才能挡住夏季从烟囱倒灌的热湿空气。',
-      '<b>烟囱口加防雨帽 + 铁丝网。</b>防雨是其一，更重要的是防鸟筑巢、防鼠防虫掉进去。',
-      '<b>清扫口、架空炕通风口<b>保持打开</b></b>——注意：插板要关，但通风口要开，两件事不矛盾。',
+      '<b>先确认燃料完全燃尽、设备彻底冷却。</b>无法确认时不要清灰或封闭烟道，请专业人员检查。',
+      '按维护方案清理灶膛、炕洞和烟囱的积灰，检查接缝、裂纹及防雨设施。',
+      '请专业人员根据烟道结构和现场通风条件确定停用期间插板、清扫口和通风口的状态。',
+      '清理炕面，保持干燥，检查是否有积水或返潮。',
     ],
     dont: [
-      '清灰不彻底，残灰吸潮结块，第二年冬天烧炕倒烟。',
-      '把清扫口也封死——炕洞里的潮气散不出去，一个夏天就发霉。',
-      '烟囱口什么都不盖，雨水直接进烟道。',
+      '把每天停火当作长期停用，未确认无余火就封闭烟道。',
+      '只按季节或固定天数判断设备已冷却。',
     ],
   },
   summer: {
     name: '夏季 · 隔热防潮',
     tag: '隔热',
     color: '#1a6fb4',
-    headline: '让炕洞穿堂风，炕面当凉床',
-    when: '4 ~ 10 月（南方梅雨季是重点）',
-    core: '<b>夏季不是"隔热"，是"通风 + 防潮"。</b>炕洞是一个封闭空腔，夏季地面潮气往上走，如果烟道两头都堵死，潮气就闷在炕洞里，炕面返潮、被褥发霉。正确做法是<b>打开所有通风口，让空气从清扫口进、烟囱口出，形成穿堂风</b>。',
+    headline: '长期停用时检查通风与防潮',
+    when: '停用期间，尤其是潮湿多雨的时段',
+    core: '蓝色气流仅示意可能的通风路径。实际气流方向和通风量取决于现场条件。',
     doList: [
-      '<b>通风口全开。</b>清扫口、架空炕的通风口、烟囱底部回风洞全部打开；烟囱口只装防雨帽（带铁丝网），不封死。',
+      '<b>确认设备已完全停用。</b>按现场维护方案检查通风、防雨和防潮措施。灶具仍在使用时，不能套用停用方案。',
       '<b>炕面铺竹凉席。</b>竹席架空透气，是南方夏天睡炕的标配；不要铺塑料布或不透气的垫子。',
       '<b>夏天可以继续睡炕。</b>砖石蓄热 + 炕洞通风，炕面比木床、板床凉快，是南方"夏天睡炕"的传统做法。',
       '<b>梅雨季每月查一次炕面。</b>摸一摸有没有返潮、闻一闻有没有霉味；发现霉点用酒精擦净并加强通风。',
       '<b>炕上不要堆杂物。</b>衣柜、纸箱压在炕面上会挡住通风，也容易发霉。',
-      '<b>室外灶：灶间要通风。</b>灶膛、灰坑敞开，防雨棚完好；灶间地面做 1%~2% 排水坡。',
+      '室外灶还要检查灶间的通风、防雨和排水情况。',
     ],
     dont: [
-      '把烟道插板和通风口全部封死——这是夏季最常见的错误，炕洞必霉。',
+      '按动画自行调整插板或打开烟道检修口。',
       '在炕面上铺塑料布、橡胶垫隔潮——潮气散不掉，反而全部凝结在垫子下面。',
       '往炕洞里喷杀虫剂或放樟脑丸——夏季烧炕时残留物会随烟气进屋。',
     ],
@@ -168,21 +163,17 @@ export const SEASONS = {
     name: '秋季 · 开炕准备',
     tag: '开炕',
     color: '#c0843c',
-    headline: '检查、烘炕、试烧',
-    when: '第一次点火前 1~2 周（南方约 11 月下旬）',
+    headline: '重新启用前检查烟道和通风',
+    when: '长期停用后、重新启用前',
     doList: [
-      '<b>先掏一遍灰。</b>停火半年，炕洞和烟囱里可能有灰、落叶、鸟巢。从清扫口和回风洞各掏一次。',
-      '<b>检查气密性。</b>封住烟囱出口，在灶膛点烟饼，用湿布贴住进火口、出烟口、炕面板与炕墙交界处，看有无烟迹。',
-      '<b>补裂缝。</b>炕面、炕墙、烟囱的裂缝用 1:2 水泥麻刀砂浆封堵；抹面开裂是漏烟和 CO 的主要通道。',
-      '<b>装回烟道插板、灶门挡板、防雨帽。</b>确认插板开合灵活。',
-      '<b>CO 报警器换电池、按下自检。</b>半年不用，电池多半已经没电。',
-      '<b>慢火烘炕 3~5 天。</b>第 1~2 天只点少量柴或木屑，每次 1~2 小时；第 3~4 天逐渐加大；第 5 天起正常烧。<b>烘炕期间门窗要开</b>，让水汽散出去。',
-      '<b>试烧一次看烟囱抽力。</b>点一张报纸在烟囱口附近，看烟是否顺畅上行；倒烟则检查烟道是否堵塞、烟囱是否够高。',
+      '<b>请专业人员检查排烟系统。</b>重点排查炕洞和烟囱内的积灰、杂物、鸟巢及接缝松动。',
+      '由专业人员处理裂缝和损坏部件，并复核气密性、进风、排烟和防倒灌措施。',
+      '按产品说明检查 CO 报警器的安装位置、供电、测试结果和使用期限。',
+      '由专业人员按现场条件安排烘干和调试，确认可以使用后再启用。',
     ],
     dont: [
-      '一上来就大火烧——炕体里的水分没烘干，炕面板必裂。',
-      '烘炕时门窗全关——水汽散不出去，室内返潮发霉。',
-      '跳过气密性检查直接烧——漏烟点半年不用往往已经扩大。',
+      '自行封堵排烟口试烟。',
+      '仅凭肉眼观察或报警器自检结果判断排烟正常。',
     ],
   },
 };
@@ -193,18 +184,18 @@ export const ROOM_WALL_T = 0.24;
 export const STOVE_POS = {
   in: {
     name: '室内灶',
-    desc: '灶台砌在卧室内。灶体余热（约占燃料 12%）直接散进房间，热量利用最充分；缺点是明火、烟尘和 CO 风险都在卧室里，必须装 CO 报警器并保证烟道气密。',
+    desc: '灶台位于卧室内，模型将灶体散热计入房间。明火、烟尘和一氧化碳风险需现场评估，请专业人员核实该布置是否适用。',
   },
   out: {
     name: '室外灶（灶在墙外）',
-    desc: '灶台砌在隔壁厨房或室外廊下，烟气经"过墙烟道"穿过墙体进炕。卧室里没有明火和烟尘，一氧化碳中毒风险大幅降低；代价是灶体那 12% 的散热留在室外，房间要靠多烧一点柴来补。',
+    desc: '灶台位于卧室外，模型不计灶体向卧室散热。穿墙烟道及接缝仍可能漏烟，请专业人员复核通风、排烟和气密性。',
   },
 };
 
 export const FUELS = {
   wood: { name: '木柴（松柴/杂木）', hv: 15.0, vg: 8.0, pot: 0.30, stove: 0.12, ash: 0.02, note: '林区松柴、杂木易得，热值约 15 MJ/kg，燃烧快、火力猛，需注意添柴节奏。' },
   coal: { name: '蜂窝煤 / 型煤', hv: 20.0, vg: 6.8, pot: 0.30, stove: 0.12, ash: 0.08, note: '火力稳、燃烧时间长、烟气量较小，但烟尘和二氧化硫较多，必须保证烟道密闭。' },
-  charcoal: { name: '机制木炭', hv: 30.0, vg: 6.6, pot: 0.30, stove: 0.12, ash: 0.03, note: '热值最高、几乎无烟，城镇家庭方便使用，但价格较高。' },
+  charcoal: { name: '机制木炭', hv: 30.0, vg: 6.6, pot: 0.30, stove: 0.12, ash: 0.03, note: '木炭燃烧可能产生一氧化碳。此选项仅供模拟，切勿在室内烧木炭。' },
 };
 
 export const FUEL_PRICES = { wood: 0.5, coal: 0.9, charcoal: 2.2 };
@@ -244,6 +235,7 @@ export const DEFAULTS = {
   // —— 房间 ——
   roomL: 3.6, roomW: 3.3, roomH: 2.8,
   windowW: 1.5, windowH: 1.2,
+  ...LAYOUT_DEFAULTS,
   outdoorT: 4, outSwing: 3, indoorT: 14, ach: 0.5,
   envelope: 'raw',
   // —— 炕体 ——
@@ -272,6 +264,7 @@ export const DEFAULTS = {
   optionalItems: { summerMat: true, bedding: true },
 };
 
+const DIM_EPS = 1e-9; // 米，忽略各分层尺寸相加减产生的浮点误差
 const BRICK_VOL = 0.24 * 0.115 * 0.053 + 0.01 * (0.24 * 0.053 + 0.115 * 0.053 + 0.24 * 0.115); // 含灰缝单砖体积 ≈ 0.00197
 
 // 进火口背后的分烟板可能遮住口中心。取剩余最宽缝隙的中心进烟。
@@ -282,7 +275,7 @@ function inletCenter(lo, hi, splitters) {
   for (let i = 1; i < edges.length; i++) {
     const width = edges[i] - edges[i - 1];
     const mid = (edges[i] + edges[i - 1]) / 2;
-    if (width > widest && !splitters.some(b => b.z0 <= mid && mid <= b.z1)) {
+    if (width > Math.max(widest, DIM_EPS) && !splitters.some(b => b.z0 <= mid && mid <= b.z1)) {
       widest = width;
       center = mid;
     }
@@ -290,8 +283,11 @@ function inletCenter(lo, hi, splitters) {
   return center;
 }
 
-export function derive(p) {
-  const g = { warnings: [] };
+export function derive(params) {
+  const actual = { ...LAYOUT_DEFAULTS, ...params };
+  const layout = roomLayout(actual);
+  const p = { ...actual, roomL: layout.roomL, roomW: layout.roomW };
+  const g = { warnings: [], layout };
   const W = (msg) => g.warnings.push(msg);
 
   const wallT = p.wallT;
@@ -319,8 +315,8 @@ export function derive(p) {
   g.outTop = g.slabBottom - 0.05;
   g.outBot = g.outTop - p.outH;
 
-  if (g.inBot < 0.08) W(`进火口底标高仅 ${(g.inBot * 1000).toFixed(0)}mm，灰坑过浅（不足 80mm），清灰困难。建议减小保温层厚度、降低烟道高度或减小进火口高度。`);
-  if (g.fireboxH < 0.18) W(`灶膛净高仅 ${(g.fireboxH * 1000).toFixed(0)}mm，低于 180mm，添柴困难、燃烧不完全。建议降低灶台高度或减小进火口高度。`);
+  if (g.inBot < 0.08 - DIM_EPS) W(`进火口底标高仅 ${(g.inBot * 1000).toFixed(0)}mm，低于模型参考值 80mm。请复核进火口及灰坑尺寸。`);
+  if (g.fireboxH < 0.18 - DIM_EPS) W(`灶膛净高仅 ${(g.fireboxH * 1000).toFixed(0)}mm，低于模型参考值 180mm。请复核灶台和炉篦标高。`);
   if (p.inTopGap < 0.05 || p.inTopGap > 0.10) W(`进火口上檐距炕面板底 ${(p.inTopGap * 1000).toFixed(0)}mm，规范要求 50~100mm。`);
 
   // ---------- 平面布局 ----------
@@ -342,11 +338,11 @@ export function derive(p) {
   if (p.autoKang) {
     kangL = p.roomL - sideL - sideR;
     kangL = Math.max(1.4, Math.min(4.2, kangL));
-    if (p.roomL - sideL - sideR < 1.4) W(`房间长 ${p.roomL}m 扣除灶台和烟囱后，炕长只剩 ${(p.roomL - sideL - sideR).toFixed(2)}m，已按 1.4m 取值。建议加大房间或缩小灶台。`);
+    if (p.roomL - sideL - sideR < 1.4 - DIM_EPS) W(`房间长 ${p.roomL}m 扣除灶台和烟囱后，炕长只剩 ${(p.roomL - sideL - sideR).toFixed(2)}m，已按 1.4m 取值。建议加大房间或缩小灶台。`);
   }
   g.kangL = kangL;
   g.kangW = p.kangW;
-  if (p.kangW > p.roomW - 0.6) W(`炕宽 ${p.kangW}m 过大，房间进深仅 ${p.roomW}m，炕前活动空间不足 0.6m。`);
+  if (p.kangW > p.roomW - 0.6 + DIM_EPS) W(`炕宽 ${p.kangW}m 过大，房间进深仅 ${p.roomW}m，炕前活动空间不足 0.6m。`);
   if (p.kangW < 1.2) W(`炕宽 ${p.kangW}m 偏小，烟道排布困难，建议不小于 1.5m。`);
 
   const total = sideL + kangL + sideR;
@@ -356,7 +352,7 @@ export function derive(p) {
   g.kangZ0 = 0;
   g.kangZ1 = p.kangW;
   if (stoveOut && !p.autoKang && g.kangX1 + sideR < p.roomL - 0.05) {
-    W(`室外灶时炕必须紧贴左墙，炕右端到右墙还空出 ${(p.roomL - sideR - g.kangX1).toFixed(2)}m，可放柜子或书桌；勾选"炕长自动适配房间"可让炕占满。`);
+    W(`室外灶模型中炕体贴近${layout.stoveWallName}，另一端距${WALL_NAMES[layout.walls.right]}还有 ${(p.roomL - sideR - g.kangX1).toFixed(2)}m。可勾选“炕长自动适配房间”。`);
   }
 
   // 内腔
@@ -373,7 +369,7 @@ export function derive(p) {
   g.riseTotal = p.flueType === 'huidong' ? g.rise1 * 2 : g.rise1;
   g.yFlueMax = g.yFloor + g.riseTotal;
   if (g.slope < 0.005) W(`烟道坡度 ${(g.slope * 1000).toFixed(1)}‰，规范要求不小于 5‰。`);
-  if (g.outBot < g.yFlueMax) W(`出烟口底标高 ${(g.outBot * 1000).toFixed(0)}mm 低于烟道最高底面 ${(g.yFlueMax * 1000).toFixed(0)}mm，会形成倒坡积灰。建议减小出烟口高度或加大烟道高度。`);
+  if (g.outBot < g.yFlueMax - DIM_EPS) W(`出烟口底标高 ${(g.outBot * 1000).toFixed(0)}mm 低于烟道最高底面 ${(g.yFlueMax * 1000).toFixed(0)}mm，会形成倒坡积灰。建议减小出烟口高度或加大烟道高度。`);
 
   // ---------- 烟道条数 ----------
   const wantEven = p.flueType === 'huidong';
@@ -443,8 +439,8 @@ export function derive(p) {
   g.outZ = Math.min(chimOuter / 2, 0.18);
   g.outZ0 = g.outZ - p.outW / 2;
   g.outZ1 = g.outZ + p.outW / 2;
-  if (p.outW > chimOuter - 0.04) W(`出烟口宽 ${p.outW}m 超过烟囱外宽 ${chimOuter.toFixed(2)}m，无法砌入烟囱底座。`);
-  if (g.outBot < 0.10) W(`出烟口底标高仅 ${(g.outBot * 1000).toFixed(0)}mm，过低易积灰，建议 ≥100mm。`);
+  if (p.outW > chimOuter - 0.04 + DIM_EPS) W(`出烟口宽 ${p.outW}m 超过模型可用宽度 ${(chimOuter - 0.04).toFixed(2)}m。`);
+  if (g.outBot < 0.10 - DIM_EPS) W(`出烟口底标高仅 ${(g.outBot * 1000).toFixed(0)}mm，过低易积灰，建议 ≥100mm。`);
 
   // 烟囱位置
   if (chimOutside) { g.chimX0 = -(rw + chimOuter); g.chimX1 = -rw; }
@@ -457,23 +453,25 @@ export function derive(p) {
   // 以房间内皮为界。设计在左墙外的部件只检查是否侵入外墙以及沿墙方向的范围。
   g.layoutWarnings = [];
   const checkEdge = (name, edge, distance) => {
-    if (!(distance > 1e-9)) return '';
+    if (!(distance > DIM_EPS)) return '';
     const mm = Math.round(distance * 1000);
     const warning = `${name}${edge} ${mm || '不足 1'} mm`;
     g.layoutWarnings.push(warning);
     return warning;
   };
   const checkFootprint = (name, x0, x1, z0, z1, outside) => {
-    if (outside) checkEdge(name, '侵入房间左侧外墙', x1 + rw);
-    else checkEdge(name, '超出房间左墙', -x0);
-    const rightOverrun = outside ? '' : checkEdge(name, '超出房间右墙', x1 - p.roomL);
-    checkEdge(name, '超出房间后沿', -z0);
-    const frontOverrun = checkEdge(name, '超出房间前沿', z1 - p.roomW);
+    const edge = key => '超出房间' + ({ ...WALL_NAMES, back: '后沿', front: '前沿' })[layout.walls[key]];
+    if (outside) checkEdge(name, '侵入房间' + layout.stoveWallName, x1 + rw);
+    else checkEdge(name, edge('left'), -x0);
+    const rightOverrun = outside ? '' : checkEdge(name, edge('right'), x1 - p.roomL);
+    checkEdge(name, edge('back'), -z0);
+    const frontOverrun = checkEdge(name, edge('front'), z1 - p.roomW);
     return { right: rightOverrun, front: frontOverrun };
   };
   const kangOverrun = checkFootprint('炕体', g.kangX0, g.kangX1, g.kangZ0, g.kangZ1, false);
   checkFootprint('灶台', g.stoveX0, g.stoveX1, g.stoveZ0, g.stoveZ1, stoveOut);
   const chimneyOverrun = checkFootprint('烟囱外壁', g.chimX0, g.chimX1, g.chimZ0, g.chimZ1, chimOutside);
+  placeOpenings(actual, g);
   g.warnings.push(...g.layoutWarnings);
   if (stoveOut && g.stoveX0 < -(rw + 2.4)) W(`灶台离房间左墙 ${(rw + p.stoveL).toFixed(2)}m，室外灶间进深较大，注意防雨遮蔽。`);
 
@@ -534,7 +532,15 @@ export function derive(p) {
   const outletPort = { z0: g.outZ0, z1: g.outZ1, y0: g.outBot, y1: g.outTop };
   if (chimLeft) leftPorts.push(outletPort);
   // 房间外墙与炕墙共用同一组开口。回洞式的室外烟囱单独占用回程洞口。
-  g.roomLeftWall = wallPanels(0, p.roomH, -rw, p.roomW, stoveOut ? leftPorts : []);
+  g.roomWalls = {};
+  for (const side of ['back', 'front', 'left', 'right']) {
+    const openings = [layout.window, layout.door].filter(o => o?.localWall === side)
+      .map(o => ({ z0: o.start, z1: o.end, y0: o.y0, y1: o.y1 }));
+    if (side === 'left' && stoveOut) openings.push(...leftPorts);
+    const alongX = side === 'back' || side === 'front';
+    g.roomWalls[side] = wallPanels(0, p.roomH, alongX ? 0 : -rw, alongX ? p.roomL : p.roomW + rw, openings);
+  }
+  g.roomLeftWall = g.roomWalls.left;
   // 在天花板的 X-Z 平面上按筒身投影留洞，显示天花板时也能看到贯通的烟囱。
   const ceilingHoles = !chimOutside && p.chimH >= p.roomH && g.chimX0 < p.roomL + rw
     ? [{ y0: g.chimX0, y1: g.chimX1, z0: g.chimZ0, z1: g.chimZ1 }] : [];
@@ -625,12 +631,16 @@ export function derive(p) {
   g.fbX0 = g.stoveX0 + sw; g.fbX1 = sx1;                   // 灶膛 x 范围（右侧为炕左墙 / 房间墙）
   g.fbZ0 = g.stoveZ0 + sw; g.fbZ1 = g.stoveZ1 - sw;        // 灶膛 z 范围
   add('stoveBack', 'stove', 'brick', g.stoveX0, sx1, 0, g.stoveH, g.stoveZ0, g.fbZ0);
-  add('stoveLeft', 'stove', 'brick', g.stoveX0, g.fbX0, 0, g.stoveH, g.fbZ0, g.fbZ1);
-  // 前壁：留灶门与灰坑门
-  const doorZ0 = g.stoveZ1 - sw;
-  add('stoveFrontA', 'stove', 'brick', g.stoveX0, g.fbX0, 0, g.stoveH, g.fbZ1, g.stoveZ1);
-  add('stoveFrontB', 'stove', 'brick', g.fbX0, sx1, g.fireboxTop, g.stoveH, g.fbZ1, g.stoveZ1);
-  add('stoveFrontC', 'stove', 'brick', g.fbX0, sx1, g.grateY, g.grateY + 0.04, g.fbZ1, g.stoveZ1);
+  if (p.stoveFacing === 'side') {
+    add('stoveFront', 'stove', 'brick', g.stoveX0, sx1, 0, g.stoveH, g.fbZ1, g.stoveZ1);
+    add('stoveLeftB', 'stove', 'brick', g.stoveX0, g.fbX0, g.fireboxTop, g.stoveH, g.fbZ0, g.fbZ1);
+    add('stoveLeftC', 'stove', 'brick', g.stoveX0, g.fbX0, g.grateY, g.grateY + 0.04, g.fbZ0, g.fbZ1);
+  } else {
+    add('stoveLeft', 'stove', 'brick', g.stoveX0, g.fbX0, 0, g.stoveH, g.fbZ0, g.fbZ1);
+    add('stoveFrontA', 'stove', 'brick', g.stoveX0, g.fbX0, 0, g.stoveH, g.fbZ1, g.stoveZ1);
+    add('stoveFrontB', 'stove', 'brick', g.fbX0, sx1, g.fireboxTop, g.stoveH, g.fbZ1, g.stoveZ1);
+    add('stoveFrontC', 'stove', 'brick', g.fbX0, sx1, g.grateY, g.grateY + 0.04, g.fbZ1, g.stoveZ1);
+  }
   // 炉篦
   add('grate', 'grate', 'iron', g.fbX0, g.fbX1, g.grateY - 0.02, g.grateY, g.fbZ0, g.fbZ1);
   // 灶面板（留锅孔）
@@ -642,8 +652,11 @@ export function derive(p) {
   add('stoveTopC', 'stove', 'mortar', g.stoveX0, potX - potR, g.stoveH - 0.06, g.stoveH, potZ - potR, potZ + potR);
   add('stoveTopD', 'stove', 'mortar', potX + potR, sx1, g.stoveH - 0.06, g.stoveH, potZ - potR, potZ + potR);
   // 灶门 / 灰坑门
-  add('fireDoor', 'door', 'iron', g.fbX0 + 0.03, g.fbX1 - 0.03, g.grateY + 0.04, g.fireboxTop, g.stoveZ1 - 0.01, g.stoveZ1 + 0.012, { open: true });
-  add('ashDoor', 'door', 'iron', g.fbX0 + 0.03, g.fbX1 - 0.03, 0.02, g.grateY - 0.03, g.stoveZ1 - 0.01, g.stoveZ1 + 0.012, { open: true });
+  for (const [id, bottom, top] of [['fireDoor', g.grateY + 0.04, g.fireboxTop], ['ashDoor', 0.02, g.grateY - 0.03]]) {
+    if (p.stoveFacing === 'side') {
+      add(id, 'door', 'iron', g.stoveX0 - 0.012, g.stoveX0 + 0.01, bottom, top, g.fbZ0 + 0.03, g.fbZ1 - 0.03, { open: true });
+    } else add(id, 'door', 'iron', g.fbX0 + 0.03, g.fbX1 - 0.03, bottom, top, g.stoveZ1 - 0.01, g.stoveZ1 + 0.012, { open: true });
+  }
 
   // ---------- 烟囱 ----------
   const cw = 0.105;
@@ -700,8 +713,14 @@ export function derive(p) {
   const entryCeiling = Math.min(g.fireboxTop, g.inTop);
   g.flow = [];
   g.smokeRoutes = [];
-  if (entryZ === null || entryFloor >= entryCeiling || g.yFlueMax >= g.outTop) {
-    W('当前尺寸使进火口或出烟口没有贯通净空，无法显示完整烟气路径。');
+  // 清扫口通风绕过进火口，但与烟气共用出烟口。贴合时不能把浮点误差当成缝隙。
+  const inletBlocked = entryZ === null || entryCeiling - entryFloor <= DIM_EPS;
+  const outletBlocked = g.outTop - g.yFlueMax <= DIM_EPS;
+  const inletReason = inletBlocked ? '进火口没有贯通净空' : '';
+  const outletReason = outletBlocked ? '出烟口没有贯通净空' : '';
+  g.clearanceWarnings = [inletReason, outletReason].filter(Boolean);
+  if (g.clearanceWarnings.length) {
+    W(g.clearanceWarnings.join('、') + (outletBlocked ? '，烟气和通风动画已暂停。' : '，烟气动画已暂停。'));
   } else {
     const entryY = (entryFloor + entryCeiling) / 2;
     const headX = (Math.max(...splitters.map(b => b.x1)) + g.xA) / 2;
@@ -733,11 +752,13 @@ export function derive(p) {
     g.flow.push(chimney);
   }
   // 点火与停火的路径都在炕洞高度经过最右点（回洞式折返端，或右侧烟囱中心）。
-  const reachesRightWall = (chimLeft ? farX : cxm) >= p.roomL - 1e-9;
+  const reachesRightWall = (chimLeft ? farX : cxm) >= p.roomL - DIM_EPS;
   g.smokeHitsRightWall = g.smokeRoutes.length > 0 && reachesRightWall;
   const rightOverrun = [kangOverrun.right, chimneyOverrun.right].filter(Boolean).join('、');
-  g.rightWallPauseReason = rightOverrun || (reachesRightWall ? '烟道与房间右墙相交' : '');
+  g.rightWallPauseReason = rightOverrun || (reachesRightWall ? `烟道与房间${WALL_NAMES[layout.walls.right]}相交` : '');
   g.flowPauseReason = [g.rightWallPauseReason, kangOverrun.front].filter(Boolean).join('、');
+  g.smokePauseReason = [g.flowPauseReason, ...g.clearanceWarnings].filter(Boolean).join('、');
+  g.ventPauseReason = [g.flowPauseReason, outletReason].filter(Boolean).join('、');
   if (g.flowPauseReason) {
     // 各烟道的几何尺寸仍供图纸和诊断使用，点火动画只接收可通行的完整路线。
     g.smokeRoutes = [];
@@ -765,8 +786,8 @@ export function derive(p) {
     pts.push([farX, airY, returnZ], [collectorX, airY, returnZ]);
   }
   pts.push(...chimney.pts);
-  g.ventHitsRightWall = reachesRightWall;
-  g.ventFlow = g.flowPauseReason ? [] : [{ pts, kind: 'vent' }];
+  g.ventHitsRightWall = !outletBlocked && reachesRightWall;
+  g.ventFlow = g.ventPauseReason ? [] : [{ pts, kind: 'vent' }];
 
   // ---------- 关键尺寸（供图纸标注） ----------
   g.dim = {

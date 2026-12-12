@@ -1,5 +1,6 @@
 // 二维施工图：平面图 / 纵剖面 / 横剖面（SVG，带尺寸标注）
 import { FINISH, FLUE_TYPES, ROOM_WALL_T } from './geom.js';
+import { WALL_NAMES, doorPoint, toRoom } from './layout.js';
 
 const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const mm = (v) => (v * 1000).toFixed(0);
@@ -70,9 +71,9 @@ class Svg {
   hatch(x, y, w, h, id = 'hatch') {
     this.add(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" fill="url(#${id})" stroke="none"/>`);
   }
-  render(layoutWarnings) {
+  render(g) {
     const prefix = 'sheet' + (++sheetSerial) + '-';
-    const warnings = layoutWarnings.map((message, i) =>
+    const warnings = [...g.layoutWarnings, ...g.clearanceWarnings].map((message, i) =>
       `<text x="18" y="${this.h + i * 19 + 13}" font-size="12" font-weight="bold" fill="#9b321c">布局需调整 · ${esc(message)}</text>`);
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${this.w} ${this.h + warnings.length * 19}" width="100%" style="background:#fff;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
 <defs>
@@ -147,138 +148,144 @@ export function axonSVG(p, g) {
   });
   svg.line(28, 525, 832, 525, '#d6cec2');
   svg.text(28, 546, '各层沿竖向拉开展示，尺寸以标注为准。', 11, '#655f56', 'start');
-  return svg.render(g.layoutWarnings);
+  return svg.render(g);
 }
 
 // ============ 平面图 ============
-// 标注策略：灶台左缘距房间左墙通常不足 0.2m，左侧放不下长文字，
-// 因此洞口一律用「编号圆圈 + 房间内空白区明细表」，尺寸线集中放在炕前空地与右侧墙外。
+// 构件按炕体局部坐标建模，再按实际房间的俯视方向投影。标注单独排版，避免跟着几何一起镜像。
 export function planSVG(p, g) {
-  const W = 760, H = 730;
-  const wt = ROOM_WALL_T;
-  const out = !!g.stoveOut;
-  // 室外灶时左侧要额外留出房间墙 + 灶台的空间
-  const extL = out ? wt + p.stoveL + 0.12 : wt;
-  const right = Math.max(p.roomL + wt, g.kangX1, g.chimX1, g.stoveX1);
-  const front = Math.max(p.roomW, g.kangZ1, g.chimZ1, g.stoveZ1);
-  const spanX = extL + right;
-  const s = Math.min((W - 175) / spanX, (H - 265) / (front + wt));
-  const ox = (W - spanX * s) / 2 + 14;
-  const oy = 64;
-  const X = (x) => ox + (x + extL) * s;
-  const Z = (z) => oy + (z + wt) * s;
+  const W = 760, H = 760, wt = ROOM_WALL_T, out = g.stoveOut;
   const svg = new Svg(W, H);
-  const isHui = p.flueType === 'huidong';
-
-  svg.text(W / 2, 24, `火炕平面图 · ${FLUE_TYPES[p.flueType].name} · ${p.type === 'luodi' ? '落地炕' : '架空炕'} · ${out ? '室外灶' : '室内灶'}`, 15, '#111', 'middle', 'bold');
+  const f = g.layout;
+  const isHui = g.chimLeft;
+  const minX = out ? g.stoveX0 - 0.12 : -wt;
+  const maxX = Math.max(f.roomL + wt, g.kangX1, g.chimX1);
+  const maxZ = Math.max(f.roomW + wt, g.kangW, g.stoveZ1);
+  const bounds = [toRoom(f, minX, -wt), toRoom(f, maxX, maxZ)];
+  for (const o of [f.window, f.door]) if (o) bounds.push(toRoom(f, o.x0, o.z0), toRoom(f, o.x1, o.z1));
+  const xs = bounds.map(([x]) => x), zs = bounds.map(([,z]) => z);
+  const left = Math.min(...xs), top = Math.min(...zs);
+  const right = Math.max(...xs), bottom = Math.max(...zs);
+  const s = Math.min((W - 165) / (right - left), (H - 300) / (bottom - top));
+  const X = x => (W - 62) / 2 + (x - (left + right) / 2) * s;
+  const Z = z => 94 + (z - top) * s;
+  const point = (x, z) => {
+    const [u, v] = toRoom(f, x, z);
+    return [X(u), Z(v)];
+  };
+  const rect = (x0, z0, x1, z1, ...args) => {
+    const [a,b] = point(x0, z0), [c,d] = point(x1, z1);
+    svg.rect(Math.min(a,c), Math.min(b,d), Math.abs(c-a), Math.abs(d-b), ...args);
+  };
+  const polyline = (pts, extra) => {
+    const coords = pts.map(([x,z]) => point(x,z).map(v => v.toFixed(1)).join(',')).join(' ');
+    svg.add(`<polyline points="${coords}" fill="none" stroke-linejoin="round" ${extra}/>`);
+  };
+  const label = (x, z, text, color = '#333', vertical = false) => {
+    const [a, b] = point(x, z);
+    if (vertical) svg.haloVText(a, b, text, 9.5, color);
+    else svg.haloText(a, b + 3.5, text, 9.5, color);
+  };
+  const tag = (x, z, text, color) => {
+    const [a, b] = point(x, z);
+    svg.tag(a, b + 3.6, text, color);
+  };
+  svg.text(W / 2, 23, `火炕平面图 · ${FLUE_TYPES[p.flueType].name} · ${p.type === 'luodi' ? '落地炕' : '架空炕'} · ${out ? '室外灶' : '室内灶'}`, 15, '#111', 'middle', 'bold');
   svg.text(W / 2, 42, `房间 ${p.roomL}×${p.roomW}m　炕 ${g.kangL.toFixed(2)}×${g.kangW}m　烟道 ${g.nCh} 条 × ${mm(g.chW)}mm　烟囱内径 ${mm(p.chimIn)}mm`, 11, '#555');
-
-  // 室外灶间（墙外）
+  svg.text(W / 2, 60, f.summary, 11, '#425969');
+  svg.text(X(p.roomL / 2), Z(top) - 9, '后墙', 10, '#777');
   if (out) {
-    const bx0 = g.stoveX0 - 0.1, bx1 = -wt;
-    svg.rect(X(bx0), Z(-wt), (bx1 - bx0) * s, (p.roomW + wt) * s, '#eef3f7', '#9fb2c4', 1, 'stroke-dasharray="5 3"');
-    svg.text(X((bx0 + bx1) / 2), Z(-wt) - 8, '室外灶间', 10, '#5b7a94');
+    rect(minX, -wt, -wt, f.roomW + wt, '#eef3f7', '#9fb2c4', 1, 'stroke-dasharray="5 3"');
+    label((minX - wt) / 2, f.roomW - 0.1, '室外灶间', '#5b7a94');
   }
-  // 房间墙
-  svg.rect(X(-wt), Z(-wt), (p.roomL + wt * 2) * s, (p.roomW + wt) * s, '#f2efe9', '#333', 1.2);
-  svg.rect(X(0), Z(0), p.roomL * s, p.roomW * s, '#fff', '#333', 1.2);
-  // 窗（标注放在墙外上方，避开炕长尺寸线）
-  const wx0 = (p.roomL - p.windowW) / 2;
-  svg.rect(X(wx0), Z(-wt) + 1, p.windowW * s, Math.max(2, wt * s - 2), '#cfe6f7', '#1a6fb4', 1);
-  svg.text(X(wx0 + p.windowW / 2), Z(-wt) - 8, `窗 ${p.windowW}m`, 10, '#1a6fb4');
-  // 门
-  const dz0 = Math.max(g.kangW + 0.25, p.roomW - 1.15);
-  if (dz0 + 0.9 <= p.roomW + 0.01) {
-    svg.rect(X(p.roomL), Z(dz0), wt * s, 0.9 * s, '#fff', '#333', 1);
-    svg.add(`<path d="M${X(p.roomL).toFixed(1)},${Z(dz0).toFixed(1)} A${(0.9 * s).toFixed(1)},${(0.9 * s).toFixed(1)} 0 0 0 ${X(p.roomL).toFixed(1)},${Z(dz0 + 0.9).toFixed(1)}" fill="none" stroke="#888" stroke-dasharray="3 3"/>`);
-    svg.text(X(p.roomL + wt) + 8, Z(dz0 + 0.45), '门', 11, '#666');
-  }
+  rect(-wt, -wt, f.roomL + wt, f.roomW + wt, '#f2efe9', '#333', 1.2);
+  rect(0, 0, f.roomL, f.roomW, '#fff', '#333', 1.2);
 
-  // 炕
-  svg.rect(X(g.kangX0), Z(0), g.kangL * s, g.kangW * s, '#fbf3e6', '#333', 1.6);
-  svg.rect(X(g.inX0), Z(g.inZ0), g.inL * s, g.inW * s, '#fff', '#b8542a', 1);
-  // 从三维构件投影隔墙、分烟板与花洞挡砖。
-  for (const b of g.boxes.filter(b => b.group === 'partition')) {
-    svg.rect(X(b.x0), Z(b.z0), (b.x1 - b.x0) * s, (b.z1 - b.z0) * s, 'url(#hatch)', '#8a3d1c', 0.8);
-  }
-
-  // 投影点火路径在各烟道内的部分，花洞箭头随实际挡砖绕行。
-  const ch = g.channels;
-  for (const { kind, pts } of g.flow) {
-    if (kind === 'trunk') {
-      const [a, b] = pts.slice(-2);
-      svg.arrow(X(a[0]), Z(a[2]), X(b[0]), Z(b[2]), '#d35400');
-    } else if (kind === 'supply' || kind === 'return') {
-      const lane = pts.slice(1, isHui && kind === 'supply' ? undefined : -1);
-      const points = lane.map(([x, , z]) => `${X(x).toFixed(1)},${Z(z).toFixed(1)}`).join(' ');
-      svg.add(`<polyline points="${points}" fill="none" stroke="#e67e22" stroke-width="1.4" stroke-linejoin="round" marker-end="url(#arr)"/>`);
+  // 门窗在实际所在墙面开口，弧线和三维中的向内开启轨迹共用端点。
+  for (const o of [f.window, f.door]) {
+    if (!o) continue;
+    const win = o === f.window;
+    const dx = ({left: -wt, right: wt})[o.localWall] || 0;
+    const dz = ({back: -wt, front: wt})[o.localWall] || 0;
+    const color = win ? '#1a6fb4' : '#6b4a2e';
+    rect(o.x0, o.z0, o.x1 + dx, o.z1 + dz, win ? '#cfe6f7' : '#fff6de', color, 1.2, `data-opening="${win ? 'window' : 'door'}"`);
+    label((o.x0 + o.x1 + dx) / 2, (o.z0 + o.z1 + dz) / 2, `${win ? '窗' : '门'} ${o.width}m`, color, o.wall === 'left' || o.wall === 'right');
+    if (!win) {
+      const hinge = o.reversed ? [o.x1, o.z1] : [o.x0, o.z0];
+      svg.line(...point(...hinge), ...point(...doorPoint(o, Math.PI / 2)), color, 1.5);
+      polyline(Array.from({length: 25}, (_, i) => doorPoint(o, i * Math.PI / 48)), 'stroke="#927655" stroke-dasharray="3 3"');
     }
   }
 
-  // 端部通道标注：竖排写在分烟室/汇烟室净空内，避开 A 剖切线与烟道宽数字
-  const hx = X(g.inX0 + g.headT / 2), mx = X(g.inX1 - g.mergeT / 2);
-  const zSupply = (g.parts[g.nCh / 2 - 1] + p.partT / 2 + g.inZ1) / 2;   // 回洞式前半程（分烟室）中心
-  const zReturn = (g.inZ0 + g.parts[g.nCh / 2 - 1] - p.partT / 2) / 2;   // 回洞式后半程（汇烟室）中心
+  rect(g.kangX0, 0, g.kangX1, g.kangW, '#fbf3e6', '#333', 1.6);
+  rect(g.inX0, g.inZ0, g.inX1, g.inZ1, '#fff', '#b8542a', 1);
+  for (const b of g.boxes.filter(b => b.group === 'partition')) {
+    rect(b.x0, b.z0, b.x1, b.z1, 'url(#hatch)', '#8a3d1c', 0.8);
+  }
+  for (const { kind, pts } of g.flow) {
+    if (kind === 'trunk') {
+      const [a, b] = pts.slice(-2);
+      svg.arrow(...point(a[0], a[2]), ...point(b[0], b[2]), '#d35400');
+    } else if (kind === 'supply' || kind === 'return') {
+      const lane = pts.slice(1, isHui && kind === 'supply' ? undefined : -1);
+      polyline(lane.map(([x,,z]) => [x,z]), 'stroke="#e67e22" stroke-width="1.4" marker-end="url(#arr)"');
+    }
+  }
+  const hx = g.inX0 + g.headT / 2, mx = g.inX1 - g.mergeT / 2;
+  const chamber = (x, z, text) => label(x, z, text, '#8a3d1c', !!f.xx);
   if (isHui) {
-    svg.haloVText(hx, Z(Math.max(zSupply, g.inZ + 0.18)), '分烟室', 9.5, '#8a3d1c');
-    svg.haloVText(hx, Z(zReturn), '汇烟室', 9.5, '#8a3d1c');
-    svg.haloVText(mx, Z(g.inW / 2), '折返', 9.5, '#8a3d1c');
+    const middle = g.parts[g.nCh / 2 - 1];
+    chamber(hx, Math.min(g.inZ1 - 0.1, g.inZ + 0.18), '分烟室');
+    chamber(hx, (middle - p.partT / 2) / 2, '汇烟室');
+    chamber(mx, g.inW / 2, '折返');
   } else {
-    svg.haloVText(hx, Z(Math.max(g.inW * 0.75, g.inZ + 0.2)), '分烟室', 9.5, '#8a3d1c');
-    svg.haloVText(mx, Z(Math.max(g.inW * 0.75, g.inZ + 0.2)), '汇烟室', 9.5, '#8a3d1c');
+    chamber(hx, g.inW * 0.78, '分烟室');
+    chamber(mx, g.inW * 0.78, '汇烟室');
   }
-  // 烟道宽（标在每条烟道右端净空内）
-  for (let i = 0; i < g.nCh; i++) {
-    svg.haloText(X(g.xB) - 5, Z(ch[i].zc) + 3.5, `${mm(ch[i].z1 - ch[i].z0)}`, 9.5, '#8a3d1c', 'end');
-  }
+  for (const ch of g.channels) label(g.xB - 0.13, ch.zc, mm(ch.z1 - ch.z0), '#8a3d1c', !!f.xz);
 
-  // 灶
-  svg.rect(X(g.stoveX0), Z(g.stoveZ0), p.stoveL * s, p.stoveW * s, '#f0ece4', '#333', 1.4);
-  svg.rect(X(g.fbX0), Z(g.fbZ0), (g.fbX1 - g.fbX0) * s, (g.fbZ1 - g.fbZ0) * s, '#fff', '#8a3d1c', 0.8);
-  svg.add(`<circle cx="${X(g.pot.x).toFixed(1)}" cy="${Z(g.pot.z).toFixed(1)}" r="${(g.pot.r * s).toFixed(1)}" fill="#2c2c2c" stroke="#111" stroke-width="1"/>`);
-  svg.text(X(g.pot.x), Z(g.pot.z) + 4, '锅', 10, '#fff');
-  svg.haloText(X(g.stoveX0 + p.stoveL / 2), Z(g.stoveZ1) + 14, `灶台 ${p.stoveL}×${p.stoveW}`, 10.5, '#333');
+  rect(g.stoveX0, g.stoveZ0, g.stoveX1, g.stoveZ1, '#f0ece4', '#333', 1.4);
+  rect(g.fbX0, g.fbZ0, g.fbX1, g.fbZ1, '#fff', '#8a3d1c', 0.8);
+  const [potX, potZ] = point(g.pot.x, g.pot.z);
+  svg.add(`<circle cx="${potX.toFixed(1)}" cy="${potZ.toFixed(1)}" r="${(g.pot.r * s).toFixed(1)}" fill="#2c2c2c" stroke="#111"/>`);
+  svg.text(potX, potZ + 4, '锅', 10, '#fff');
+  label((g.stoveX0 + g.stoveX1) / 2, g.stoveZ1 + 0.22, `灶台 ${p.stoveL}×${p.stoveW}`, '#333', !!f.xz);
+  const side = p.stoveFacing === 'side';
+  const doorX = side ? g.stoveX0 : g.pot.x, doorZ = side ? g.pot.z : g.stoveZ1;
+  svg.line(...point(doorX, doorZ), ...point(doorX - (side ? 0.12 : 0), doorZ + (side ? 0 : 0.12)), '#c54313', 3);
+  label(doorX, doorZ, '灶口', '#c54313', side ? !!f.xx : !!f.xz);
+  rect(g.chimX0, g.chimZ0, g.chimX1, g.chimZ1, 'url(#hatch2)', '#333', 1.4);
+  rect(g.chimInX0, g.chimInZ0, g.chimInX1, g.chimInZ1, '#fff', '#333', 1);
+  label(g.chimOutlet[0], g.chimOutlet[2], '烟囱');
 
-  // 烟囱
-  svg.rect(X(g.chimX0), Z(g.chimZ0), g.chimOuter * s, g.chimOuter * s, 'url(#hatch2)', '#333', 1.4);
-  svg.rect(X(g.chimInX0), Z(g.chimInZ0), (g.chimInX1 - g.chimInX0) * s, (g.chimInZ1 - g.chimInZ0) * s, '#fff', '#333', 1);
-  // 烟囱标注：烟囱在左端时写在左侧墙体带内，在右端时写在右侧（避开窗）
-  if (g.chimLeft) svg.haloText(X(g.chimX0) - 4, Z(-wt / 2) + 4, `烟囱 内径${mm(p.chimIn)}`, 10, '#333', 'end');
-  else svg.haloText(X(g.chimX1) + 4, Z(-wt / 2) + 4, `烟囱 内径${mm(p.chimIn)}`, 10, '#333', 'start');
-
-  // 火口（编号 ①②）
   const inX0 = g.throatX0 - 0.02, inX1 = g.throatX1 + 0.02;
-  svg.rect(X(inX0), Z(g.portZ0), (inX1 - inX0) * s, p.inW * s, '#ff9a3c', '#b8542a', 0.8);
-  svg.tag(X((inX0 + inX1) / 2), Z((g.portZ0 + g.portZ1) / 2) + 3.6, '1');
+  rect(inX0, g.portZ0, inX1, g.portZ1, '#ff9a3c', '#b8542a', 0.8);
+  tag((inX0 + inX1) / 2, g.inZ, '1', '#b8542a');
   const outX0 = g.chimOutside ? g.chimInX1 - 0.02 : g.chimLeft ? g.kangX0 - 0.02 : g.inX1 - 0.02;
   const outX1 = g.chimLeft ? g.inX0 + 0.02 : g.kangX1 + 0.02;
-  svg.rect(X(outX0), Z(g.outZ0), (outX1 - outX0) * s, p.outW * s, '#5dade2', '#1a6fb4', 0.8);
-  svg.tag(X((outX0 + outX1) / 2), Z((g.outZ0 + g.outZ1) / 2) + 3.6, '2', '#1a6fb4');
+  rect(outX0, g.outZ0, outX1, g.outZ1, '#5dade2', '#1a6fb4', 0.8);
+  tag((outX0 + outX1) / 2, g.outZ, '2', '#1a6fb4');
+  rect(g.cleanX - 0.06, g.kangZ1 - 0.02, g.cleanX + 0.06, g.kangZ1 + 0.02, '#333', '#333', 0.6);
+  tag(g.cleanX, g.kangZ1 + 0.11, '3', '#333');
 
-  // 清扫口（编号 ③）
-  const cleanX = g.cleanX;
-  svg.rect(X(cleanX - 0.06), Z(g.kangZ1) - 3, 0.12 * s, 5, '#333', '#333', 0.6);
-  svg.tag(X(cleanX), Z(g.kangZ1) + 16.5, '3', '#333');
-
-  // 剖切符号
-  svg.line(X(g.kangX0 - 0.10), Z(g.inZ), X(g.kangX1 + 0.10), Z(g.inZ), '#7d3c98', 1, '6 3');
-  svg.text(X(g.kangX0 - 0.10), Z(g.inZ) - 6, 'A', 12, '#7d3c98', 'end', 'bold');
-  svg.text(X(g.kangX1 + 0.10), Z(g.inZ) - 6, 'A', 12, '#7d3c98', 'end', 'bold');
-  const bx = X((g.inX0 + g.inX1) / 2);
-  svg.line(bx, Z(-wt) - 2, bx, Z(g.kangZ1 + 0.06), '#7d3c98', 1, '6 3');
-  svg.text(bx, Z(-wt) - 8, 'B', 12, '#7d3c98', 'middle', 'bold');
-  svg.text(bx, Z(g.kangZ1 + 0.06) + 12, 'B', 12, '#7d3c98', 'middle', 'bold');
-
-  // 尺寸：房间长在底部，炕长/烟道净长在炕前空地，进深/炕宽在右侧墙外
-  svg.dimH(X(0), X(p.roomL), Z(front) + 24, `房间长 ${p.roomL}m`);
-  svg.dimH(X(g.kangX0), X(g.kangX1), Z(front) + 43, `炕长 ${g.kangL.toFixed(2)}m`);
-  svg.dimH(X(g.inX0), X(g.inX1), Z(front) + 62, `烟道净长 ${g.inL.toFixed(2)}m`);
-  const xr = X(right);
-  svg.line(xr, Z(0), xr + 52, Z(0), '#bbb', 0.6, '2 2');
-  svg.line(xr, Z(p.roomW), xr + 20, Z(p.roomW), '#bbb', 0.6, '2 2');
-  svg.line(X(g.kangX1), Z(g.kangW), xr + 48, Z(g.kangW), '#bbb', 0.6, '2 2');
-  svg.dimV(xr + 16, Z(0), Z(p.roomW), `进深 ${p.roomW}m`);
-  svg.dimV(xr + 44, Z(0), Z(g.kangW), `炕宽 ${g.kangW}m`);
+  const cut = (a,b,text) => {
+    svg.line(...point(...a), ...point(...b), '#7d3c98', 1, '6 3');
+    for (const [x,z] of [a,b]) label(x,z,text,'#7d3c98');
+  };
+  cut([g.kangX0 - 0.10, g.inZ], [g.kangX1 + 0.10, g.inZ], 'A');
+  const bx = (g.inX0 + g.inX1) / 2;
+  cut([bx, -wt - 0.06], [bx, g.kangZ1 + 0.06], 'B');
+  const dx = X(right), dy = Z(bottom);
+  svg.dimH(X(0), X(p.roomL), dy + 20, `房间长 ${p.roomL}m`);
+  svg.dimV(dx + 18, Z(0), Z(p.roomW), `进深 ${p.roomW}m`);
+  const dim = (x0,z0,x1,z1,gap,text) => {
+    const [a,b] = point(x0,z0), [c,d] = point(x1,z1);
+    if (Math.abs(a-c) > 0.1) svg.dimH(a,c,dy + gap,text);
+    else svg.dimV(dx + gap,b,d,text);
+  };
+  dim(g.kangX0,0,g.kangX1,0,39,`炕长 ${g.kangL.toFixed(2)}m`);
+  dim(g.kangX0,0,g.kangX0,g.kangW,39,`炕宽 ${g.kangW}m`);
+  dim(g.inX0,0,g.inX1,0,58,`烟道净长 ${g.inL.toFixed(2)}m`);
 
   // 明细固定在图框下方，小房间也能完整读出每一行。
   const tx = 18, ty = H - 119, tw = W - 36;
@@ -306,7 +313,7 @@ export function planSVG(p, g) {
   svg.line(352, ly - 4, 376, ly - 4, '#e67e22', 1.4); svg.text(382, ly, '烟气流向', 10.5, '#333', 'start');
   svg.line(452, ly - 4, 474, ly - 4, '#7d3c98', 1, '6 3'); svg.text(480, ly, '剖切位置', 10.5, '#333', 'start');
   svg.text(W - 12, ly, '单位：mm（除注明外）', 10, '#888', 'end');
-  return svg.render(g.layoutWarnings);
+  return svg.render(g);
 }
 
 // ============ 纵剖面 A-A ============
@@ -315,10 +322,11 @@ export function planSVG(p, g) {
 // 出烟口不画实体块（见平面图 ② 与 B-B 剖面），避免与进火口重叠。
 export function sectionASVG(p, g) {
   const W = 760, H = 500;
+  const {roomL, walls} = g.layout;
   const wallT = ROOM_WALL_T;
   const out = !!g.stoveOut;
   const xL = Math.min(-0.32, g.stoveX0 - 0.25);
-  const xR = Math.max(p.roomL, g.kangX1, g.chimX1, g.stoveX1) + 0.5;
+  const xR = Math.max(roomL, g.kangX1, g.chimX1, g.stoveX1) + 0.5;
   const yTop = 1.22, yBot = -0.16;
   const s = Math.min((W - 170) / (xR - xL), (H - 110) / (yTop - yBot));
   const ox = 60, oy = H - 56;
@@ -336,26 +344,28 @@ export function sectionASVG(p, g) {
   svg.text(X(xR) - 2, Y(0) + 16, '±0.000', 10, '#888', 'end');
 
   // 墙体（1.22m 处折断）；室外灶时左墙在过墙烟道处断开
-  svg.rect(X(p.roomL), Y(yTop), wallT * s, yTop * s, '#eee', '#333', 1);
-  svg.text(X(p.roomL + wallT / 2), Y(yTop) + 14, '右墙', 10, '#777');
+  svg.rect(X(roomL), Y(yTop), wallT * s, yTop * s, '#eee', '#333', 1);
+  svg.text(X(roomL + wallT / 2), Y(yTop) + 14, WALL_NAMES[walls.right], 10, '#777');
   if (out) {
-    svg.rect(X(-wallT), Y(g.inBot), wallT * s, g.inBot * s, '#eee', '#333', 1);
+    if (g.inBot > 0) svg.rect(X(-wallT), Y(g.inBot), wallT * s, g.inBot * s, '#eee', '#333', 1);
     svg.rect(X(-wallT), Y(yTop), wallT * s, (yTop - g.inTop) * s, '#eee', '#333', 1);
-    svg.text(X(-wallT / 2), Y(yTop) + 14, '左墙', 10, '#777');
+    svg.text(X(-wallT / 2), Y(yTop) + 14, WALL_NAMES[walls.left], 10, '#777');
     svg.text(X(g.stoveX0 + 0.02), Y(yTop) + 14, '室外（灶间）', 10, '#5b7a94', 'start');
     svg.text(X(wallT + 0.06), Y(yTop) + 14, '室内', 10, '#888', 'start');
   } else {
     svg.rect(X(-wallT), Y(yTop), wallT * s, yTop * s, '#eee', '#333', 1);
-    svg.text(X(-wallT / 2), Y(yTop) + 14, '左墙', 10, '#777');
+    svg.text(X(-wallT / 2), Y(yTop) + 14, WALL_NAMES[walls.left], 10, '#777');
   }
 
   // 烟囱（位于剖面后方，虚线；只画灶台以上部分）
   svg.rect(X(g.chimX0), Y(yTop), g.chimOuter * s, (yTop - g.stoveH) * s, '#f7f5f1', '#aaa', 1, 'stroke-dasharray="6 3"');
   svg.rect(X(g.chimInX0), Y(yTop), (g.chimInX1 - g.chimInX0) * s, (yTop - g.stoveH) * s, '#fff', '#aaa', 0.8, 'stroke-dasharray="6 3"');
   const cx = (g.chimX0 + g.chimX1) / 2;
-  svg.arrow(X(cx), Y(g.stoveH + 0.14), X(cx), Y(yTop - 0.08));
-  if (out) svg.text(X(cx), Y(yTop) - 18, `烟囱内径 ${mm(p.chimIn)}（位于剖面后方）`, 10.5, '#666', 'middle');
-  else svg.text(X(g.chimX1) + 8, Y(0.95), `烟囱内径 ${mm(p.chimIn)}（位于剖面后方）`, 10.5, '#666', 'start');
+  if (g.flow.length) svg.arrow(X(cx), Y(g.stoveH + 0.14), X(cx), Y(yTop - 0.08));
+  const chimLabel = `烟囱内径 ${mm(p.chimIn)}（位于剖面后方）`;
+  if (!g.chimLeft) svg.text(X(g.chimX1), Y(yTop) - 18, chimLabel, 10.5, '#666', 'end');
+  else if (out) svg.text(X(cx), Y(yTop) - 18, chimLabel, 10.5, '#666');
+  else svg.text(X(g.chimX1) + 8, Y(0.95), chimLabel, 10.5, '#666', 'start');
   // 折断线
   const bz = (x0, x1) => {
     const y = Y(yTop), n = 5, w = (x1 - x0) / n;
@@ -365,7 +375,7 @@ export function sectionASVG(p, g) {
   };
   bz(X(g.chimX0) - 4, X(g.chimX1) + 4);
   bz(X(-wallT) - 3, X(0) + 3);
-  bz(X(p.roomL) - 3, X(p.roomL + wallT) + 3);
+  bz(X(roomL) - 3, X(roomL + wallT) + 3);
 
   // 灶台
   svg.rect(X(g.stoveX0), Y(g.stoveH), p.stoveL * s, g.stoveH * s, '#f0ece4', '#333', 1.4);
@@ -392,7 +402,7 @@ export function sectionASVG(p, g) {
   // 烟气流向（只画箭头，文字说明见左上角）
   const ya = Y(g.yFloor + p.flueH * 0.60);
   const xa = X(g.inX0 + 0.25), xb = X(g.inX1 - 0.2);
-  svg.arrow(xa, ya, xb, ya);
+  if (g.flow.length) svg.arrow(xa, ya, xb, ya);
 
   svg.rect(X(g.kangX0), Y(g.slabTop), g.kangL * s, p.slabT * s, 'url(#conc)', '#333', 1.2);
   svg.rect(X(g.kangX0), Y(g.kangH), g.kangL * s, Math.max(2, (p.plasterT + p.finishT) * s), '#d9c9a8', '#333', 0.8);
@@ -402,10 +412,10 @@ export function sectionASVG(p, g) {
   const px0 = g.throatX0 - 0.02, px1 = g.throatX1 + 0.02;
   svg.rect(X(px0), Y(g.inTop), (px1 - px0) * s, p.inH * s, '#ff9a3c', '#b8542a', 0.8);
   svg.text(X((px0 + px1) / 2), Y((g.inBot + g.inTop) / 2) + 3.5, out ? '过墙烟道' : '进火口', 9.5, '#6b2408', 'middle', 'bold');
-  svg.arrow(X(g.throatX0 - 0.22), Y(g.inBot + p.inH * 0.55), X(g.throatX1 + 0.05), Y(g.inBot + p.inH * 0.55), '#d35400');
+  if (g.flow.length) svg.arrow(X(g.throatX0 - 0.22), Y(g.inBot + p.inH * 0.55), X(g.throatX1 + 0.05), Y(g.inBot + p.inH * 0.55), '#d35400');
 
   // 尺寸
-  const dx = X(p.roomL + wallT) + 40;
+  const dx = X(roomL + wallT) + 40;
   svg.dimV(dx, Y(0), Y(g.kangH), `炕高 ${mm(g.kangH)}`);
   svg.dimV(dx + 38, Y(0), Y(g.stoveH), `灶台 ${mm(g.stoveH)}`);
   svg.dimV(dx + 76, Y(g.yFloor), Y(g.slabBottom), `烟道 ${mm(p.flueH)}`);
@@ -419,34 +429,35 @@ export function sectionASVG(p, g) {
   // 右上角：全高示意
   const iw = 128, ih = 190, ix = W - iw - 16, iy = 54;
   const ixMin = out ? g.stoveX0 : -0.3;
-  const is = Math.min((iw - 20) / (p.roomL + 0.6 - ixMin), (ih - 30) / (p.chimH + 0.4));
+  const is = Math.min((iw - 20) / (xR - ixMin), (ih - 30) / (Math.max(p.roomH, p.chimH) + 0.4));
   const IX = (x) => ix + 10 + (x - ixMin) * is;
   const IY = (y) => iy + ih - 16 - y * is;
   svg.rect(ix, iy, iw, ih, '#fcfaf6', '#ccc', 1);
   svg.text(ix + iw / 2, iy + 14, '全高示意', 10.5, '#666');
-  svg.line(IX(ixMin), IY(0), IX(p.roomL + 0.3), IY(0), '#333', 1);
+  svg.line(IX(ixMin), IY(0), IX(roomL + 0.3), IY(0), '#333', 1);
   svg.rect(IX(-wallT), IY(p.roomH), wallT * is, p.roomH * is, '#eee', '#333', 0.8);
-  svg.rect(IX(p.roomL), IY(p.roomH), wallT * is, p.roomH * is, '#eee', '#333', 0.8);
-  svg.rect(IX(0), IY(p.roomH), p.roomL * is, p.roomH * is, '#fff', '#333', 0.8);
+  svg.rect(IX(roomL), IY(p.roomH), wallT * is, p.roomH * is, '#eee', '#333', 0.8);
+  svg.rect(IX(0), IY(p.roomH), roomL * is, p.roomH * is, '#fff', '#333', 0.8);
   svg.rect(IX(g.kangX0), IY(g.kangH), g.kangL * is, g.kangH * is, '#f7d9b0', '#b8542a', 0.8);
   if (out) svg.rect(IX(g.stoveX0), IY(g.stoveH), p.stoveL * is, g.stoveH * is, '#f0ece4', '#b8542a', 0.8);
   svg.rect(IX(g.chimX0), IY(p.chimH), g.chimOuter * is, p.chimH * is, '#f0ece4', '#333', 0.8);
-  svg.text(IX(p.roomL + 0.3) - 2, IY(p.roomH) - 3, `层高 ${p.roomH}m`, 9, '#888', 'end');
-  svg.text(IX(p.roomL + 0.3) - 2, IY(p.chimH) - 3, `烟囱 ${p.chimH}m`, 9, '#333', 'end');
+  svg.text(IX(roomL + 0.3) - 2, IY(p.roomH) - 3, `层高 ${p.roomH}m`, 9, '#888', 'end');
+  svg.text(IX(roomL + 0.3) - 2, IY(p.chimH) - 3, `烟囱 ${p.chimH}m`, 9, '#333', 'end');
 
   // 左上角说明
   const notes = [
     '单位：mm（除注明外）',
     `橙色虚线 = 烟道底找坡 ${(g.slope * 1000).toFixed(0)}‰，总抬升 ${mm(g.riseTotal)}`,
     `进火口顶距炕面板底 ${mm(p.inTopGap)}（规范要求 50~100）`,
-    isHui ? '本剖面经过进烟道，烟气向炕尾流动；相邻回烟道的折返路径见平面图。'
+    !g.flow.length ? '进出烟口净空不足，未绘制烟气流向。'
+      : isHui ? '本剖面经过进烟道，烟气向炕尾流动；相邻回烟道的折返路径见平面图。'
       : p.flueType === 'huadong' ? '烟气沿挡砖空隙交错流向炕尾，再经汇烟室进入烟囱。'
         : '烟气流向：自进火口直通炕尾 → 汇烟室 → 烟囱',
     out ? `室外灶：灶膛在墙外，烟气经 ${mm(g.throatLen)}mm 过墙烟道进炕，内壁须抹光`
       : '烟囱、出烟口位于剖面后方；墙体与烟囱在 1.2m 处折断',
   ];
   notes.forEach((t, i) => svg.text(14, 58 + i * 15, t, 10, '#888', 'start'));
-  return svg.render(g.layoutWarnings);
+  return svg.render(g);
 }
 
 // ============ 横剖面 B-B ============
@@ -469,7 +480,7 @@ export function sectionBSVG(p, g) {
   // 后墙（1.1m 处折断）
   const wallTop = 1.1;
   svg.rect(Z(-0.24), Y(wallTop), 0.24 * s, wallTop * s, '#eee', '#333', 1);
-  svg.text(Z(-0.12), Y(wallTop * 0.62), '后墙', 10, '#666');
+  svg.text(Z(-0.12), Y(wallTop * 0.62), g.layout.kangWallName, 10, '#666');
   {
     const y = Y(wallTop), xa = Z(-0.24), xb = Z(0), n = 4, w = (xb - xa) / n;
     let d = `M${xa.toFixed(1)},${y.toFixed(1)}`;
@@ -536,5 +547,5 @@ export function sectionBSVG(p, g) {
   svg.dimV(Z(g.kangW) + 50, Y(g.yFloor), Y(g.slabBottom), `烟道高 ${mm(p.flueH)}`);
   svg.dimV(Z(-0.24) - 14, Y(g.yIns0), Y(g.yFloor), `保温 ${mm(p.insT)}`);
   svg.text(W - 12, H - 12, '单位：mm（除注明外）', 10, '#888', 'end');
-  return svg.render(g.layoutWarnings);
+  return svg.render(g);
 }
