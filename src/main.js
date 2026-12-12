@@ -1,10 +1,10 @@
 // 主程序：参数表单、实时计算、三维联动、结果面板、导出与打印
 import { DEFAULTS, DEFAULT_PRICES, derive, FLUE_TYPES, KANG_TYPES, FUELS, FUEL_PRICES, FINISH, STOVE_POS, CLIMATES, SEASONS } from './geom.js';
-import { BUDGET_GROUPS, compute, matchFuel, ENVELOPE, r1, r2, r3 } from './calc.js';
-import { KangScene, HEAT_RANGE } from './scene.js';
+import { BUDGET_GROUPS, compute, matchFuel, ENVELOPE, FEED_KG_RANGE, r1, r2, r3 } from './calc.js';
+import { KangScene } from './scene.js';
 import { planSVG, sectionASVG, sectionBSVG, axonSVG } from './draw.js';
 import { STEPS, resolveStep, BUILD_LAYERS, buildLayersUpTo, buildNewNames } from './steps.js';
-import { heatLegendCanvas } from './textures.js';
+import { HEAT_RANGE, heatLegendCanvas, heatScalePosition } from './textures.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -71,7 +71,7 @@ const SCHEMA = [
   {
     group: '燃料与运行', open: true, items: [
       { k: 'fuel', label: '燃料', type: 'select', options: Object.entries(FUELS).map(([v, o]) => [v, o.name]), noteKey: 'fuel' },
-      { k: 'feedKg', label: '每次投料量', unit: 'kg', min: 0.5, max: 40, step: 0.5 },
+      { k: 'feedKg', label: '每次投料量', unit: 'kg', ...FEED_KG_RANGE },
       { k: 'burnH', label: '每次燃烧时长', unit: 'h', min: 0.5, max: 8, step: 0.5 },
       { k: 'burns', label: '每天烧火次数', unit: '次', min: 1, max: 4, step: 1 },
       { k: 'surfT', label: '目标炕面温度', unit: '℃', min: 25, max: 55, step: 1, note: '被褥下 30~45℃ 舒适；超过 60℃ 会烫伤并加速开裂。' },
@@ -218,14 +218,23 @@ function buildForm() {
           else input.value = getP(it.k);
         });
       } else if (it.type === 'button') {
-        row.innerHTML = `<button class="ghost" style="width:100%">${it.text}</button>`;
+        row.innerHTML = `<button class="ghost" style="width:100%">${it.text}</button>
+          <div class="fnote" data-note role="status"></div>`;
+        const feedback = row.querySelector('[role=status]');
         row.querySelector('button').addEventListener('click', () => {
           flushParamChange();
-          const kg = matchFuel(state.p, state.g, state.r);
-          setP('feedKg', kg);
+          const { matched, feedKg, avgT } = matchFuel(state.p, state.g, state.r);
+          if (!matched) {
+            const atMax = feedKg === FEED_KG_RANGE.max;
+            const gap = Math.abs(state.p.surfT - avgT);
+            const difference = gap < 0.1 ? '不足 0.1℃' : `约 ${r1(gap)}℃`;
+            feedback.textContent = `按${atMax ? '上限' : '下限'} ${feedKg} kg/次试算，预测炕面均温 ${r1(avgT)}℃（目标 ${state.p.surfT}℃，相差${difference}）。已保留原投料量 ${state.p.feedKg} kg/次。`;
+            return;
+          }
+          setP('feedKg', feedKg);
           syncForm();
           refresh();
-          toast(`已配好：每次投料 ${kg} kg`);
+          feedback.textContent = `已配为 ${feedKg} kg/次，预测炕面均温 ${r1(avgT)}℃。`;
         });
       } else {
         const sc = it.scale || 1;
@@ -345,7 +354,7 @@ function refresh(rebuild = true) {
   state.r = compute(state.p, state.g);
   saveStore();
   if (rebuild) {
-    scene3d.build(state.p, state.g);
+    scene3d.build(state.p, state.g, state.r.sim.statK.avg);
     applyCut();
     if (state.build.on) gotoBuildStep(state.step, true);
     else if (state.step >= 0) focusTeachingStep(resolveStep(STEPS[state.step], state.p));
@@ -364,12 +373,17 @@ function updateCanvasNote() {
   const { p, g } = state;
   const {season, fire} = scene3d.state;
   const S = SEASONS[season];
-  const seasonTxt = season === 'winter'
-    ? `冬季 · ${fire ? '点火中' : '已熄火'}`
-    : `${S.name.split(' · ')[0]} · 停火（蓝色为炕洞通风气流）`;
+  let seasonTxt;
+  if (season === 'winter') {
+    seasonTxt = `冬季 · ${fire ? '点火中' : '已熄火'}`;
+    if (fire && g.flowPauseReason) seasonTxt += ` · ${g.flowPauseReason}，烟气动画已暂停`;
+  } else {
+    const ventNote = g.flowPauseReason ? `${g.flowPauseReason}，通风动画已暂停` : '蓝色为炕洞通风气流';
+    seasonTxt = `${S.name.split(' · ')[0]} · 停火（${ventNote}）`;
+  }
   $('#canvasNote').innerHTML = `当前方案：<b>${FLUE_TYPES[p.flueType].name}</b> · ${KANG_TYPES[p.type].name} · ${g.stoveOut ? '室外灶' : '室内灶'} · ${CLIMATES[p.climate].name}<br>
     烟道 ${g.nCh} 条 × ${(g.chW * 1000).toFixed(0)}mm，烟囱在${g.chimOutside ? '墙外' : g.chimLeft ? '左' : '右'}端<br>
-    <b>${seasonTxt}</b>　${matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '鼠标左键拖动旋转 · 滚轮缩放 · 右键平移'}`;
+    <b>${seasonTxt}</b>　${matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '鼠标左键拖动旋转 · 滚轮缩放'}`;
 }
 
 // ================= 右侧面板 =================
@@ -452,12 +466,17 @@ function tabOverview() {
 }
 
 // ---------- 升温与燃料预测 ----------
+function coolingText(burn) {
+  if (burn.holdH === 0) return '停火时炕面未超过 25℃，保温时长为 0 小时';
+  const duration = burn.holdAllDay ? '至少 24 小时' : `约 ${r1(burn.holdH)} 小时`;
+  return `停火且不再添火，炕面 ≥25℃ 可维持${duration}`;
+}
+
 function forecastCard() {
   const { p, g, r } = state;
   const f = r.forecast;
   const fuelName = FUELS[p.fuel].name;
   const tT = f.cold.tTarget;
-  const holdTxt = f.burn.holdAllDay ? '一整天' : `${r1(f.burn.holdH)} 小时`;
   const reach = (v) => (f.cold.reach[v] ? `${r1(f.cold.reach[v])}h` : '—');
   return `
   <div class="card">
@@ -468,7 +487,7 @@ function forecastCard() {
         <div class="sub">${tT ? `连续烧约 ${r1(f.cold.firstKg)} kg` : '36 小时内到不了'} · 头 1 小时 +${r1(f.cold.rate1h)}℃</div></div>
       <div><div class="sub">每次烧火炕面升温</div>
         <div class="big">+${r1(f.burn.riseK)}<small> ℃</small></div>
-        <div class="sub">峰值 ${r1(f.burn.peakT)}℃ · 停火后 25℃ 以上还能撑 ${holdTxt}</div></div>
+        <div class="sub">峰值 ${r1(f.burn.peakT)}℃ · ${coolingText(f.burn)}</div></div>
     </div>
     ${coldChartSVG(f, p)}
     <p class="sub" style="margin-top:4px">上图是<b>冷启动</b>：从室内温度开始连续烧火。达到 25℃ / 30℃ / 35℃ 分别需要 ${reach(25)} / ${reach(30)} / ${reach(35)}。</p>
@@ -546,17 +565,24 @@ function chartSVG(s, p) {
   </svg>`;
 }
 
+const CHECK_LABELS = { ok: '自动通过', warn: '需调整', site: '需现场确认', info: '计算参考' };
+
+function checkSummary(checks) {
+  return ['ok', 'warn', 'site'].map(level =>
+    `${checks.filter(c => c.level === level).length} 项${CHECK_LABELS[level]}`
+  ).join(' · ');
+}
+
 function tabChecks() {
   const { r, g } = state;
-  const warns = r.checks.filter((c) => c.level === 'warn').length;
   return `
   <div class="safety">
     <h3>⚠️ 安全须知（先看这一段）</h3>
     <ul class="note-list">
-      <li><b>一氧化碳中毒是火炕唯一可能致命的风险。</b>必须装 CO 报警器，并保证烟道全系统气密。</li>
+      <li>请在现场检查一氧化碳报警器、室内通风及烟道全系统气密性。</li>
       ${g.stoveOut
     ? '<li><b>当前是室外灶：</b>灶膛、灶门和扒灰都在卧室外，卧室里没有明火，中毒风险比室内灶低得多。但烟道是穿墙的，墙体与炕墙、烟道的接缝仍可能漏烟，CO 报警器照样要装。</li>'
-    : '<li><b>当前是室内灶：</b>灶膛就在睡觉的房间里，添柴、扒灰、倒烟都发生在卧室。如果隔壁有厨房、柴房或廊下，<b>强烈建议把"灶台位置"改成室外灶</b>——卧室无明火，风险低一个量级。</li>'}
+    : '<li><b>当前是室内灶：</b>灶膛就在睡觉的房间里，添柴、扒灰都发生在卧室里。</li>'}
       <li>烟囱必须高出屋脊 0.5m 以上，总高不低于 3.5m；烟囱顶部装防雨帽。</li>
       <li>睡前确认灶膛无明火，门窗留一条通风缝。停火后把烟道插板半关。</li>
       <li>禁止用汽油、酒精等易燃液体助燃。</li>
@@ -564,10 +590,10 @@ function tabChecks() {
     </ul>
   </div>
   <div class="card">
-    <h3>设计校验 <span class="tag">${warns ? `${warns} 项需调整` : '全部通过'}</span></h3>
+    <h3>设计校验 <span class="tag">${checkSummary(r.checks)}</span></h3>
     ${r.checks.map((c) => `<div class="check ${c.level}">
-      <div class="ic">${c.level === 'ok' ? '✔' : '⚠'}</div>
-      <div><div class="t">${c.title}</div><div class="v">${c.value}</div><div class="r">要求：${c.req}</div></div>
+      <div class="ic" aria-hidden="true">${{ ok: '✔', warn: '⚠', site: '◇', info: 'ⓘ' }[c.level]}</div>
+      <div><div class="t">${c.title} · ${CHECK_LABELS[c.level]}</div><div class="v">${c.value}</div><div class="r">${c.req}</div></div>
       <div class="n">${c.note}</div>
     </div>`).join('')}
   </div>
@@ -1072,10 +1098,11 @@ function bindToolbar() {
 }
 
 function updateHeatNow() {
-  const { p, r } = state;
-  const {heatT} = scene3d.state;
-  const now = p.indoorT + (r.sim.statK.avg - p.indoorT) * heatT;
-  $('#heatNow').textContent = `炕面均温 ${r1(now)}℃（${heatT >= 1 ? '稳定' : '升温 ' + Math.round(heatT * 100) + '%'}）`;
+  const mean = scene3d.displayedHeatMean;
+  const progress = scene3d.state.heatT;
+  $('#heatNow').textContent = progress >= 1 ? `模拟炕面均温 ${r1(mean)}℃`
+    : `演示炕面均温 ${r1(mean)}℃（${Math.round(progress * 100)}%）`;
+  $('#heatMarker').style.left = heatScalePosition(mean) * 100 + '%';
 }
 
 // ================= 步骤教学 =================
@@ -1352,14 +1379,15 @@ function buildPrintable() {
     ['冷炕烧到目标炕温', r.forecast.cold.tTarget ? `${r1(r.forecast.cold.tTarget)} 小时，约需 ${r1(r.forecast.cold.firstKg)} kg` : '36 小时内到不了'],
     ['头 1 小时升温', `+${r1(r.forecast.cold.rate1h)} ℃`],
     ['每次烧火炕面升温', `+${r1(r.forecast.burn.riseK)} ℃，峰值 ${r1(r.forecast.burn.peakT)}℃`],
-    ['停火后保温时间', r.forecast.burn.holdAllDay ? '25℃ 以上维持一整天' : `25℃ 以上还能撑 ${r1(r.forecast.burn.holdH)} 小时`],
+    ['停火后保温时间', coolingText(r.forecast.burn)],
     ['每天燃料', `${r1(r.forecast.fuel.perDay)} kg（每次 ${r1(r.forecast.fuel.perBurn)} kg × ${p.burns} 次）`],
     ['首次点火', r.forecast.cold.firstKg ? `约 ${r1(r.forecast.cold.firstKg)} kg` : '—'],
     ['整个采暖季', `约 ${Math.round(r.forecast.fuel.perSeason)} kg ≈ ${fmtMoney(r.forecast.fuel.costSeason)}（${r.forecast.fuel.heatDays} 天）`],
   ]))}
-    <div class="p-warn">${r.checks.filter((c) => c.level === 'warn').length
-    ? '<b>需调整项：</b><br>' + r.checks.filter((c) => c.level === 'warn').map((c) => `· ${c.title}：${c.value}（要求 ${c.req}）— ${c.note}`).join('<br>')
-    : '所有校核项均通过。'}</div>
+    <div class="p-warn"><b>设计校验　${checkSummary(r.checks)}</b>
+      ${r.checks.filter(c => c.level === 'warn' || c.level === 'site').map(c =>
+        `<div>${CHECK_LABELS[c.level]} · ${c.title}：${c.value}（${c.req}）。${c.note}</div>`).join('')}
+    </div>
   </div>
 
   ${SHEETS.map(sheet => `<div class="p-page print-sheet">${sec(sheet.title, sheet.render(p, g))}</div>`).join('')}
@@ -1476,8 +1504,8 @@ function init() {
     e.currentTarget.setAttribute('aria-expanded', open);
   });
   $('#heatBar').src = heatLegendCanvas();
-  $('#heatMin').textContent = HEAT_RANGE[0] + '℃';
-  $('#heatMax').textContent = HEAT_RANGE[1] + '℃';
+  $('#heatMin').textContent = '≤' + HEAT_RANGE[0] + '℃';
+  $('#heatMax').textContent = '≥' + HEAT_RANGE[1] + '℃';
 
   for (const t of $$('#tabs button')) {
     t.addEventListener('click', () => {

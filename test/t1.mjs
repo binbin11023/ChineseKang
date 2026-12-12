@@ -17,6 +17,6 @@ console.log('draft', r.draft.dP_avail.toFixed(1), r.draft.dP_req.toFixed(3));
 console.log('sim Tk', JSON.stringify(r.sim.Tk), 'Tr', JSON.stringify(r.sim.Tr), 'okH', r.sim.okHours, 'comfH', r.sim.comfortHours);
 console.log('econ', JSON.stringify(r.econ));
 console.log('cost', r.cost.total.toFixed(0));
-for (const c of r.checks) console.log(c.level==='ok'?'OK ':'WARN', c.title, '=', c.value);
+for (const c of r.checks) console.log(c.level.toUpperCase(), c.title, '=', c.value);
 console.log('--- BOM ---');
 for (const it of r.bom) console.log(it.name, it.qty, it.unit, it.price, it.amount);

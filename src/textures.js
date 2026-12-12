@@ -250,33 +250,36 @@ export function smokeTexture() {
   return t;
 }
 
-// 热成像色带（蓝→青→绿→黄→红），t∈[0,1]
+// 所有方案共用绝对温标，超出色带的温度显示端点颜色。
+export const HEAT_RANGE = [0, 60];
+export function heatScalePosition(temperature) {
+  return THREE.MathUtils.clamp((temperature - HEAT_RANGE[0]) / (HEAT_RANGE[1] - HEAT_RANGE[0]), 0, 1);
+}
+
+const HEAT_STOPS = [
+  [0, [40, 70, 160]],
+  [0.25, [50, 160, 210]],
+  [0.5, [80, 200, 120]],
+  [0.75, [245, 200, 70]],
+  [1, [225, 55, 40]],
+];
+
 export function heatRamp(t) {
-  const stops = [
-    [0.0, [40, 70, 160]],
-    [0.25, [50, 160, 210]],
-    [0.5, [80, 200, 120]],
-    [0.75, [245, 200, 70]],
-    [1.0, [225, 55, 40]],
-  ];
-  for (let i = 0; i < stops.length - 1; i++) {
-    const [a, ca] = stops[i], [b, cb] = stops[i + 1];
+  for (let i = 0; i < HEAT_STOPS.length - 1; i++) {
+    const [a, ca] = HEAT_STOPS[i], [b, cb] = HEAT_STOPS[i + 1];
     if (t <= b) {
       const k = (t - a) / (b - a);
       return [ca[0] + (cb[0] - ca[0]) * k, ca[1] + (cb[1] - ca[1]) * k, ca[2] + (cb[2] - ca[2]) * k];
     }
   }
-  return stops[stops.length - 1][1];
+  return HEAT_STOPS[HEAT_STOPS.length - 1][1];
 }
 
 export function heatLegendCanvas() {
   const c = canvas(220, 14);
   const ctx = c.getContext('2d');
   const g = ctx.createLinearGradient(0, 0, 220, 0);
-  for (let i = 0; i <= 10; i++) {
-    const [r, gg, b] = heatRamp(i / 10);
-    g.addColorStop(i / 10, `rgb(${r | 0},${gg | 0},${b | 0})`);
-  }
+  for (const [position, rgb] of HEAT_STOPS) g.addColorStop(position, `rgb(${rgb.join(',')})`);
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 220, 14);
   return c.toDataURL();

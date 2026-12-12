@@ -35,8 +35,49 @@ const BUILD_STYLE = {
   port: 'pop', cleanout: 'pop', layout: 'pop',
 };
 
-export const HEAT_RANGE = [14, 58];
 const NONCLIP = ['glass', 'frame', 'wall', 'wallGhost', 'floor', 'ceiling', 'quilt', 'sheet', 'pillow', 'table'];
+
+function particlePath(points) {
+  const pts = points.map(q => new THREE.Vector3(...q));
+  const segs = [];
+  let len = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i];
+    const d = a.distanceTo(b);
+    if (d === 0) continue;
+    segs.push({ a, b, d });
+    len += d;
+  }
+  return { segs, len };
+}
+
+function advanceParticles(particles, dt) {
+  for (const f of particles) {
+    const next = f.off + f.speed * dt;
+    f.off = next % f.len;
+    if (f.chimneyAt !== undefined) {
+      const inChimney = next >= f.chimneyAt;
+      if (inChimney !== f.inChimney) {
+        f.inChimney = inChimney;
+        f.sp.material.color.set(inChimney ? '#ffd9a8' : '#ffb070');
+        f.sp.scale.setScalar(inChimney ? 0.16 : 0.11);
+      }
+    }
+    // 跨过末端的这一帧画在出口，下一帧再从路径起点继续。
+    if (next >= f.len) {
+      f.sp.position.copy(f.segs[f.segs.length - 1].b);
+      continue;
+    }
+    let d = f.off;
+    for (const sg of f.segs) {
+      if (d <= sg.d) {
+        f.sp.position.lerpVectors(sg.a, sg.b, d / sg.d);
+        break;
+      }
+      d -= sg.d;
+    }
+  }
+}
 
 export class KangScene {
   constructor(el, labelEl) {
@@ -127,7 +168,15 @@ export class KangScene {
     switch (name) {
       case 'brick': m = S({ map: T.brick, roughness: 0.92 }); break;
       case 'concrete': m = S({ map: T.concrete, roughness: 0.85 }); break;
-      case 'mortar': m = S({ map: T.mortar, roughness: 0.9 }); break;
+      case 'mortar':
+        m = S({ map: T.mortar, roughness: 0.9 });
+        // 灶面砂浆包覆砖墙的顶面和侧面，在共面处优先显示砂浆。
+        if (groupKey === 'stove') {
+          m.polygonOffset = true;
+          m.polygonOffsetFactor = -1;
+          m.polygonOffsetUnits = -2;
+        }
+        break;
       case 'slag': m = S({ map: T.slag, roughness: 1.0 }); break;
       case 'damp': m = S({ color: '#1c2a3a', roughness: 0.25, metalness: 0.1 }); break;
       case 'wood': m = S({ map: T.wood, roughness: 0.6 }); break;
@@ -192,8 +241,9 @@ export class KangScene {
   }
 
   // ---------------- 构建 ----------------
-  build(p, g) {
+  build(p, g, simulatedSurfaceMean) {
     this.p = p; this.g = g;
+    this.simulatedSurfaceMean = simulatedSurfaceMean;
     const { root } = this;
     for (const k of Object.keys(this.groups)) {
       const gr = this.groups[k];
@@ -272,32 +322,19 @@ export class KangScene {
     };
     // 左墙：室外灶时要在过墙烟道（回洞式还有出烟口）处开洞，并整体做成半透明
     const leftMat = g.stoveOut ? this._mat('wallGhost') : wallMat;
-    const holes = [];
-    if (g.stoveOut) {
-      holes.push({ z0: g.portZ0, z1: g.portZ1, y0: g.inBot, y1: g.inTop });
-      if (g.chimOutside) holes.push({ z0: g.outZ0, z1: g.outZ1, y0: g.outBot, y1: g.outTop });
-    }
-    if (!holes.length) {
-      sw(wLeft, -wt, 0, roomH, -wt, roomW, leftMat);
-    } else {
-      const zs = [-wt, ...holes.flatMap((h) => [h.z0, h.z1]).sort((a, b) => a - b), roomW];
-      for (let i = 0; i < zs.length - 1; i++) {
-        const za = zs[i], zb = zs[i + 1];
-        if (zb - za < 0.001) continue;
-        const hole = holes.find((h) => h.z0 <= za + 1e-6 && h.z1 >= zb - 1e-6);
-        if (!hole) sw(wLeft, -wt, 0, roomH, za, zb, leftMat);
-        else { sw(wLeft, -wt, 0, hole.y0, za, zb, leftMat); sw(wLeft, -wt, hole.y1, roomH, za, zb, leftMat); }
-      }
-    }
+    for (const b of g.roomLeftWall) sw(wLeft, -wt, b.y0, b.y1, b.z0, b.z1, leftMat);
     sw(wRight, roomL, 0, roomH, -wt, roomW);
     const dz0 = Math.max(g.kangW + 0.25, roomW - 1.15), dz1 = dz0 + 0.9;
     if (dz1 <= roomW + 0.01) {
       const d = addMesh(wRight, boxUV(0.05, 2.0, 0.9, 1, 1), fr);
       d.position.set(roomL - 0.02, 1.0, (dz0 + dz1) / 2);
     }
-    const ceil = addMesh(room, boxUV(roomL + wt * 2, 0.05, roomW + wt, 1, 1), this._mat('ceiling'), false, false);
-    ceil.position.set(roomL / 2, roomH + 0.025, roomW / 2 - wt / 2);
-    this.ceilingMesh = ceil;
+    this.ceilingMesh = new THREE.Group();
+    room.add(this.ceilingMesh);
+    for (const b of g.ceilingPanels) {
+      const panel = addMesh(this.ceilingMesh, boxUV(b.x1 - b.x0, 0.05, b.z1 - b.z0, 1, 1), this._mat('ceiling'), false, false);
+      panel.position.set((b.x0 + b.x1) / 2, roomH + 0.025, (b.z0 + b.z1) / 2);
+    }
 
     // —— 炕体各层 ——
     const finishMat = { tile: 'tile', vinyl: 'vinyl', cement: 'cement', mat: 'mat' }[p.finish] || 'tile';
@@ -309,6 +346,12 @@ export class KangScene {
         : boxUV(b.x1 - b.x0, b.y1 - b.y0, b.z1 - b.z0, ...texSize(b.mat));
       const m = addMesh(parent, geo, this._mat(matName, b.group));
       if (!b.wedge) m.position.set((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, (b.z0 + b.z1) / 2);
+      if (b.id === 'cleanout') {
+        // 左边缘作铰链。封炕期向室内打开，给门心的气流留出净空。
+        geo.translate((b.x1 - b.x0) / 2, 0, 0);
+        m.position.x = b.x0;
+        this.cleanoutDoor = m;
+      }
       m.userData.box = b;
       m.name = b.id;
     }
@@ -373,30 +416,28 @@ export class KangScene {
     this.ember.scale.set(Math.max(0.2, g.fbX1 - g.fbX0 - 0.06), Math.max(0.2, g.fbZ1 - g.fbZ0 - 0.06), 1);
     this.ember.position.y = 0.012;
     this.fireBox = { x: fbx, y: g.grateY, z: fbz, h: g.fireboxH };
-    this.chimTop = new THREE.Vector3((g.chimInX0 + g.chimInX1) / 2, p.chimH, (g.chimInZ0 + g.chimInZ1) / 2);
+    this.chimTop = new THREE.Vector3(...g.chimOutlet);
 
     // 烟气流动粒子
     for (const m of this.flow.children) m.material.dispose();
     this.flow.clear();
     this.flowPts = [];
-    for (const f of g.flow) {
-      const pts = f.pts.map((q) => new THREE.Vector3(...q));
-      const segs = [];
-      let len = 0;
-      for (let i = 0; i < pts.length - 1; i++) {
-        const d = pts[i].distanceTo(pts[i + 1]);
-        segs.push({ a: pts[i], b: pts[i + 1], d });
-        len += d;
-      }
-      const n = f.kind === 'chimney' ? 10 : f.kind === 'trunk' ? 4 : 7;
+    for (const route of g.smokeRoutes) {
+      const sections = route.map(f => particlePath(f.pts));
+      const segs = sections.flatMap(s => s.segs);
+      const len = sections.reduce((sum, s) => sum + s.len, 0);
+      if (!len) continue;
+      const chimneyAt = len - sections[sections.length - 1].len;
+      const n = Math.ceil((14 + 7 * g.nCh) / g.smokeRoutes.length);
       for (let i = 0; i < n; i++) {
         const sp = new THREE.Sprite(new THREE.SpriteMaterial({
           map: this.T.glow, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, opacity: 0.85,
-          color: f.kind === 'chimney' ? '#ffd9a8' : '#ffb070',
+          color: '#ffb070',
         }));
-        sp.scale.setScalar(f.kind === 'chimney' ? 0.16 : 0.11);
+        sp.scale.setScalar(0.11);
         this.flow.add(sp);
-        this.flowPts.push({ sp, segs, len, off: Math.random() * len, speed: 0.35 + Math.random() * 0.12 });
+        this.flowPts.push({ sp, segs, len, chimneyAt, inChimney: false,
+          off: (i + Math.random()) / n * len, speed: 0.35 + Math.random() * 0.12 });
       }
     }
 
@@ -405,14 +446,8 @@ export class KangScene {
     this.vent.clear();
     this.ventPts = [];
     for (const f of (g.ventFlow || [])) {
-      const pts = f.pts.map((q) => new THREE.Vector3(...q));
-      const segs = [];
-      let len = 0;
-      for (let i = 0; i < pts.length - 1; i++) {
-        const d = pts[i].distanceTo(pts[i + 1]);
-        segs.push({ a: pts[i], b: pts[i + 1], d });
-        len += d;
-      }
+      const { segs, len } = particlePath(f.pts);
+      if (!len) continue;
       for (let i = 0; i < 12; i++) {
         const sp = new THREE.Sprite(new THREE.SpriteMaterial({
           map: this.T.smoke, depthWrite: false, depthTest: false, transparent: true, opacity: 0.9,
@@ -431,11 +466,12 @@ export class KangScene {
       this.heatMesh.geometry.dispose();
       this.heatMesh.material.dispose();
     }
-    this._lastHeatT = undefined;
+    this._lastHeatMean = undefined;
     const hg = new THREE.PlaneGeometry(g.kangL, g.kangW, 44, 30);
     hg.rotateX(-Math.PI / 2);
+    this.heatOffsets = flueHeatOffsets(hg, p, g);
     hg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(hg.attributes.position.count * 3), 3));
-    this.heatMesh = new THREE.Mesh(hg, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88, side: THREE.DoubleSide }));
+    this.heatMesh = new THREE.Mesh(hg, new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false, transparent: true, side: THREE.DoubleSide }));
     this.heatMesh.position.set((g.kangX0 + g.kangX1) / 2, g.kangH + 0.006, g.kangW / 2);
     this.heatMesh.visible = false;
     this.root.add(this.heatMesh);
@@ -491,10 +527,10 @@ export class KangScene {
   applyState() {
     const s = this.state;
     this._applyBuildTransforms();
-    // 透视：炕面板/找平/面层半透明（只在变化时改材质，避免反复重编译着色器）
+    // 透视时淡化炕面和烟囱，使管内的粒子可见。
     if (this._xrayApplied !== s.xray) {
       this._xrayApplied = s.xray;
-      for (const name of ['slab', 'plaster', 'finish']) {
+      for (const name of ['slab', 'plaster', 'finish', 'chimL', 'chimR']) {
         const gr = this.groups[name];
         if (!gr) continue;
         gr.traverse((o) => {
@@ -510,14 +546,17 @@ export class KangScene {
     if (this.Mport) this.Mport.emissiveIntensity = s.fire ? 0.6 : 0.0;
     // 季节：冬季点火 + 被褥；其余三季熄火，夏季换竹凉席
     const burning = s.season === 'winter';
+    if (this.cleanoutDoor) this.cleanoutDoor.rotation.y = burning ? 0 : -Math.PI / 2;
     for (const m of (this.winterBedding || [])) m.visible = burning;
     for (const m of (this.summerBedding || [])) m.visible = s.season === 'summer';
     if (this.heatMesh) {
       this.heatMesh.visible = s.heat && burning;
-      this.heatMesh.material.opacity = s.xray ? 0.55 : 0.88;
-      if (this.heatMesh.visible && this._lastHeatT !== s.heatT) {
-        this._updateHeat();
-        this._lastHeatT = s.heatT;
+      this.heatMesh.material.opacity = s.xray ? 0.55 : 1;
+      this.heatMesh.position.y = this.g.kangH + 0.006 + (this.groups.finish?.position.y ?? 0);
+      const mean = this.displayedHeatMean;
+      if (this.heatMesh.visible && this._lastHeatMean !== mean) {
+        this._updateHeat(mean);
+        this._lastHeatMean = mean;
       }
     }
     for (const [name, group] of Object.entries(this.groups)) {
@@ -566,7 +605,7 @@ export class KangScene {
 
   layerAvailable(name) {
     return !!this.groups[name] && (this.bst.on ? this.bst.shown.has(name) : name !== 'layout')
-      && !(name === 'furniture' && this.state.xray);
+      && !(name === 'furniture' && (this.state.xray || this.state.heat));
   }
   setLayerVisible(name, vis) {
     if (!Object.hasOwn(this.groups, name)) return;
@@ -688,28 +727,19 @@ export class KangScene {
   }
 
   // ---------------- 热成像 ----------------
-  _updateHeat() {
-    const g = this.g, p = this.p;
-    const geo = this.heatMesh.geometry;
-    const pos = geo.attributes.position, col = geo.attributes.color;
-    const k = this.state.heatT;
-    const half = g.nCh / 2;
-    const kxMid = (g.kangX0 + g.kangX1) / 2;
-    for (let i = 0; i < pos.count; i++) {
-      const lx = pos.getX(i) + kxMid;
-      const lz = pos.getZ(i) + g.kangW / 2;
-      let chIdx = g.nCh - 1;
-      for (let c = 0; c < g.nCh; c++) {
-        if (lz >= g.channels[c].z0 - 0.06 && lz <= g.channels[c].z1 + 0.06) { chIdx = c; break; }
-      }
-      const xn = Math.max(0, Math.min(1, (lx - g.inX0) / Math.max(0.01, g.inL)));
-      const sNorm = p.flueType === 'huidong'
-        ? (chIdx >= half ? xn * 0.5 : 0.5 + (1 - xn) * 0.5)
-        : xn;
-      const local = p.indoorT + (p.surfT - p.indoorT) * (1.18 - 0.36 * sNorm) * k;
-      const t = Math.max(0, Math.min(1, (local - HEAT_RANGE[0]) / (HEAT_RANGE[1] - HEAT_RANGE[0])));
-      const [r, gg, b] = TX.heatRamp(t);
-      col.setXYZ(i, r / 255, gg / 255, b / 255);
+  get displayedHeatMean() {
+    return THREE.MathUtils.lerp(this.p.indoorT, this.simulatedSurfaceMean, this.state.heatT);
+  }
+
+  _updateHeat(mean) {
+    const col = this.heatMesh.geometry.attributes.color;
+    const spread = 0.36 * Math.abs(mean - this.p.indoorT);
+    const color = new THREE.Color();
+    for (let i = 0; i < col.count; i++) {
+      const local = mean + this.heatOffsets[i] * spread;
+      const [r, g, b] = TX.heatRamp(TX.heatScalePosition(local));
+      color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+      col.setXYZ(i, color.r, color.g, color.b);
     }
     col.needsUpdate = true;
   }
@@ -765,7 +795,7 @@ export class KangScene {
         this.ember.material.opacity = 0.7 + 0.25 * Math.sin(t * 7);
       }
       this.smoke.forEach((sp, i) => {
-        if (!on) { sp.material.opacity = 0; return; }
+        if (!on || !this.flowPts.length) { sp.material.opacity = 0; return; }
         const ph = (t * 0.32 + i / this.smoke.length) % 1;
         const ct = this.chimTop;
         sp.position.set(ct.x + Math.sin(ph * 5 + i) * 0.12 * ph + ph * 0.25, ct.y + 0.15 + ph * 1.5, ct.z + Math.cos(ph * 4 + i) * 0.1 * ph);
@@ -773,31 +803,13 @@ export class KangScene {
         sp.scale.set(sc, sc, 1);
         sp.material.opacity = 0.5 * (1 - ph) * Math.min(1, ph * 6);
       });
-      const showFlow = on && (s.xray || this._slabHidden());
+      const showFlow = on && this.flowPts.length > 0 && (s.xray || this._slabHidden());
       this.flow.visible = showFlow;
-      if (showFlow) {
-        for (const f of this.flowPts) {
-          f.off = (f.off + f.speed * dt) % f.len;
-          let d = f.off;
-          for (const sg of f.segs) {
-            if (d <= sg.d) { f.sp.position.lerpVectors(sg.a, sg.b, d / sg.d); break; }
-            d -= sg.d;
-          }
-        }
-      }
+      if (showFlow) advanceParticles(this.flowPts, dt);
       // 停火期通风气流：非采暖季且开启透视或隐藏炕面板时可见
-      const showVent = !burning && (s.xray || this._slabHidden() || s.labels);
+      const showVent = !burning && this.ventPts.length > 0 && (s.xray || this._slabHidden() || s.labels);
       this.vent.visible = showVent;
-      if (showVent) {
-        for (const f of this.ventPts) {
-          f.off = (f.off + f.speed * dt) % f.len;
-          let d = f.off;
-          for (const sg of f.segs) {
-            if (d <= sg.d) { f.sp.position.lerpVectors(sg.a, sg.b, d / sg.d); break; }
-            d -= sg.d;
-          }
-        }
-      }
+      if (showVent) advanceParticles(this.ventPts, dt);
       if (this.highlight.size) {
         const pulse = 0.3 + 0.22 * Math.sin(t * 4);
         for (const name of this.highlight) {
@@ -855,6 +867,25 @@ export class KangScene {
 }
 
 // ---------------- 几何工具 ----------------
+// 进烟端偏暖、出烟端偏凉。按等面积三角形的顶点权重居中，使示意温差不改变整面均温。
+function flueHeatOffsets(geometry, p, g) {
+  const pos = geometry.attributes.position;
+  const offsets = new Float32Array(pos.count);
+  const returns = p.flueType === 'huidong';
+  const divider = returns ? g.parts[g.nCh / 2 - 1] : 0;
+  for (let i = 0; i < pos.count; i++) {
+    const x = THREE.MathUtils.clamp((pos.getX(i) + g.kangL / 2 - p.wallT) / g.inL, 0, 1);
+    const z = pos.getZ(i) + g.kangW / 2;
+    let distance = x;
+    if (returns) distance = z >= divider ? x / 2 : 1 - x / 2;
+    offsets[i] = -distance;
+  }
+  const indices = geometry.index.array;
+  const meanOffset = indices.reduce((sum, i) => sum + offsets[i], 0) / indices.length;
+  for (let i = 0; i < offsets.length; i++) offsets[i] -= meanOffset;
+  return offsets;
+}
+
 function texSize(mat) {
   switch (mat) {
     case 'brick': return [1.0, 1.008];

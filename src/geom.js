@@ -274,6 +274,22 @@ export const DEFAULTS = {
 
 const BRICK_VOL = 0.24 * 0.115 * 0.053 + 0.01 * (0.24 * 0.053 + 0.115 * 0.053 + 0.24 * 0.115); // 含灰缝单砖体积 ≈ 0.00197
 
+// 进火口背后的分烟板可能遮住口中心。取剩余最宽缝隙的中心进烟。
+function inletCenter(lo, hi, splitters) {
+  const cuts = splitters.flatMap(b => [b.z0, b.z1]).filter(z => lo < z && z < hi);
+  const edges = [lo, ...cuts.sort((a, b) => a - b), hi];
+  let widest = 0, center = null;
+  for (let i = 1; i < edges.length; i++) {
+    const width = edges[i] - edges[i - 1];
+    const mid = (edges[i] + edges[i - 1]) / 2;
+    if (width > widest && !splitters.some(b => b.z0 <= mid && mid <= b.z1)) {
+      widest = width;
+      center = mid;
+    }
+  }
+  return center;
+}
+
 export function derive(p) {
   const g = { warnings: [] };
   const W = (msg) => g.warnings.push(msg);
@@ -378,7 +394,7 @@ export function derive(p) {
   g.channels = [];
   for (let i = 0; i < g.nCh; i++) {
     const z0 = i * (g.chW + partT);
-    g.channels.push({ i, z0, z1: z0 + g.chW, zc: z0 + g.chW / 2 });
+    g.channels.push({ i, z0, z1: z0 + g.chW, zc: z0 + g.chW / 2, baffles: [] });
   }
   // 隔墙中心线
   g.parts = [];
@@ -435,92 +451,34 @@ export function derive(p) {
   else if (chimLeft) { g.chimX0 = g.kangX0 - chimOuter; g.chimX1 = g.kangX0; }
   else { g.chimX0 = g.kangX1; g.chimX1 = g.kangX1 + chimOuter; }
   g.chimZ0 = 0; g.chimZ1 = chimOuter;
+  const cxm = (g.chimX0 + g.chimX1) / 2, czm = (g.chimZ0 + g.chimZ1) / 2;
+  g.chimOutlet = [cxm, p.chimH, czm];
 
-  if (!stoveOut && g.stoveX0 < 0) W(`灶台左侧超出房间（${g.stoveX0.toFixed(2)}m），请减小灶台长度或加大房间。`);
-  if (!chimLeft && g.chimX1 > p.roomL) W(`烟囱超出房间右侧（${g.chimX1.toFixed(2)}m），请减小炕长或加大房间。`);
+  // 以房间内皮为界。设计在左墙外的部件只检查是否侵入外墙以及沿墙方向的范围。
+  g.layoutWarnings = [];
+  const checkEdge = (name, edge, distance) => {
+    if (!(distance > 1e-9)) return '';
+    const mm = Math.round(distance * 1000);
+    const warning = `${name}${edge} ${mm || '不足 1'} mm`;
+    g.layoutWarnings.push(warning);
+    return warning;
+  };
+  const checkFootprint = (name, x0, x1, z0, z1, outside) => {
+    if (outside) checkEdge(name, '侵入房间左侧外墙', x1 + rw);
+    else checkEdge(name, '超出房间左墙', -x0);
+    const rightOverrun = outside ? '' : checkEdge(name, '超出房间右墙', x1 - p.roomL);
+    checkEdge(name, '超出房间后沿', -z0);
+    const frontOverrun = checkEdge(name, '超出房间前沿', z1 - p.roomW);
+    return { right: rightOverrun, front: frontOverrun };
+  };
+  const kangOverrun = checkFootprint('炕体', g.kangX0, g.kangX1, g.kangZ0, g.kangZ1, false);
+  checkFootprint('灶台', g.stoveX0, g.stoveX1, g.stoveZ0, g.stoveZ1, stoveOut);
+  const chimneyOverrun = checkFootprint('烟囱外壁', g.chimX0, g.chimX1, g.chimZ0, g.chimZ1, chimOutside);
+  g.warnings.push(...g.layoutWarnings);
   if (stoveOut && g.stoveX0 < -(rw + 2.4)) W(`灶台离房间左墙 ${(rw + p.stoveL).toFixed(2)}m，室外灶间进深较大，注意防雨遮蔽。`);
 
-  // ---------- 烟气路径 ----------
-  g.flow = [];
-  const yMid = g.yFloor + p.flueH * 0.45;
-  const ch = (i) => g.channels[i];
-  const trunk = [];
-  // 灶膛 → 过墙烟道 → 分烟室
-  trunk.push([(g.stoveX0 + g.stoveX1) / 2 + p.stoveL * 0.12, g.grateY + 0.08, g.inZ]);
-  if (stoveOut) trunk.push([g.stoveX1, yMid, g.inZ]);
-  trunk.push([g.kangX0, yMid, g.inZ]);
-  trunk.push([g.inX0 + headT / 2, yMid, g.inZ]);
-  g.flow.push({ pts: trunk, kind: 'trunk' });
-
-  if (p.flueType === 'huidong') {
-    for (let i = half; i < g.nCh; i++) {
-      const c = ch(i);
-      g.flow.push({ pts: [
-        [g.inX0 + headT / 2, yMid, g.inZ],
-        [g.inX0 + headT / 2, yMid, c.zc],
-        [g.xB + mergeT / 2, yMid, c.zc],
-      ], kind: 'supply' });
-    }
-    const mid = (ch(half - 1).zc + ch(0).zc) / 2;
-    for (let i = 0; i < half; i++) {
-      const c = ch(i);
-      g.flow.push({ pts: [
-        [g.xB + mergeT / 2, yMid, c.zc],
-        [g.xB + mergeT / 2, yMid, mid],
-        [g.xA - headT / 2, yMid, mid],
-        [g.xA - headT / 2, yMid, g.outZ],
-      ], kind: 'return' });
-    }
-    g.flow.push({ pts: [
-      [g.xA - headT / 2, yMid, g.outZ],
-      [g.kangX0, yMid, g.outZ],
-      [(g.chimX0 + g.chimX1) / 2, yMid, g.outZ],
-      [(g.chimX0 + g.chimX1) / 2, g.chimH - 0.2, g.outZ],
-    ], kind: 'chimney' });
-  } else {
-    for (let i = 0; i < g.nCh; i++) {
-      const c = ch(i);
-      g.flow.push({ pts: [
-        [g.inX0 + headT / 2, yMid, g.inZ],
-        [g.inX0 + headT / 2, yMid, c.zc],
-        [g.xB + mergeT / 2, yMid, c.zc],
-        [g.xB + mergeT / 2, yMid, g.outZ],
-      ], kind: 'supply' });
-    }
-    g.flow.push({ pts: [
-      [g.xB + mergeT / 2, yMid, g.outZ],
-      [g.kangX1, yMid, g.outZ],
-      [(g.chimX0 + g.chimX1) / 2, yMid, g.outZ],
-      [(g.chimX0 + g.chimX1) / 2, g.chimH - 0.2, g.outZ],
-    ], kind: 'chimney' });
-  }
   // 烟道总行程（按一条代表性通道计）
   g.pathLen = p.flueType === 'huidong' ? 2 * g.partLen + 2 * mergeT : g.partLen + headT + mergeT;
-
-  // ---------- 停火期通风路径（封炕时：清扫口进 → 炕洞 → 出烟口 → 烟囱口出） ----------
-  // 夏季防潮的关键就是这条"穿堂风"，与烧炕时的烟气路径方向相反（烟气自灶进，清扫口在烟道末端）
-  g.ventFlow = [];
-  {
-    const yLow = g.yFloor + p.flueH * 0.3;
-    const cleanX = chimLeft ? g.xB - 0.15 : g.xA + 0.15;
-    const pts = [];
-    pts.push([cleanX, g.yFloor + 0.09, g.kangZ1 + 0.06]);          // 室外空气从清扫口进来
-    pts.push([cleanX, yLow, g.inW * 0.5]);
-    if (p.flueType === 'huidong') {
-      // 回洞式：清扫口在折返端，空气先到折返通道，再沿后半程烟道回到烟囱
-      pts.push([g.xB + mergeT / 2, yLow, g.inW * 0.5]);
-      pts.push([g.xA - headT / 2, yLow, (ch(half - 1).zc + ch(0).zc) / 2]);
-      pts.push([g.xA - headT / 2, yLow, g.outZ]);
-    } else {
-      // 直洞 / 花洞：清扫口在分烟室端，空气沿烟道走到汇烟室，再进烟囱
-      pts.push([g.xA + 0.05, yLow, g.inW * 0.5]);
-      pts.push([g.xB + mergeT / 2, yLow, g.inW * 0.5]);
-      pts.push([g.xB + mergeT / 2, yLow, g.outZ]);
-    }
-    pts.push([(g.chimX0 + g.chimX1) / 2, yLow, g.outZ]);
-    pts.push([(g.chimX0 + g.chimX1) / 2, p.chimH - 0.15, g.outZ]);
-    g.ventFlow.push({ pts, kind: 'vent' });
-  }
 
   // ---------- 部件盒子 ----------
   const B = [];
@@ -536,29 +494,54 @@ export function derive(p) {
   // 保温层
   add('ins', 'ins', 'slag', g.inX0, g.inX1, g.yIns0, g.yFloor, g.inZ0, g.inZ1);
 
-  // 炕墙：前墙
+  // 前墙的清扫口贯穿整层砖，门扇和通风路径共用这个洞口。
   const yWall0 = dampT; // 落地炕的炕墙坐在防潮层上
   g.yWall0 = yWall0;
-  add('kangWallFront', 'kangWall', 'brick', g.kangX0, g.kangX1, yWall0, g.slabBottom, g.kangZ1 - wallT, g.kangZ1);
+  const cleanX = chimLeft ? g.xB - 0.15 : g.xA + 0.15;
+  g.cleanX = cleanX;
+  const cleanLeft = cleanX - 0.06, cleanRight = cleanX + 0.06;
+  const cleanBottom = g.yFloor + 0.03, cleanTop = g.yFloor + 0.15;
+  const frontWall = (id, x0, x1, y0, y1) =>
+    add(id, 'kangWall', 'brick', x0, x1, y0, y1, g.inZ1, g.kangZ1);
+  frontWall('kangWallFrontLeft', g.kangX0, cleanLeft, yWall0, g.slabBottom);
+  frontWall('kangWallFrontRight', cleanRight, g.kangX1, yWall0, g.slabBottom);
+  frontWall('kangWallFrontSill', cleanLeft, cleanRight, yWall0, cleanBottom);
+  frontWall('kangWallFrontLintel', cleanLeft, cleanRight, cleanTop, g.slabBottom);
   // 炕墙：左墙（带进火口 / 出烟口）
-  const buildSideWall = (side, x0, x1, ports) => {
-    const cuts = ports.flatMap(pt => [pt.z0, pt.z1]).filter(z => z > g.inZ0 && z < g.inZ1);
-    const zc = [g.inZ0, ...new Set(cuts), g.inZ1].sort((a, b) => a - b);
+  const wallPanels = (y0, y1, z0, z1, ports) => {
+    const panels = [];
+    const cuts = ports.flatMap(pt => [pt.z0, pt.z1]).filter(z => z > z0 && z < z1);
+    const zc = [z0, ...new Set(cuts), z1].sort((a, b) => a - b);
     for (let k = 0; k < zc.length - 1; k++) {
       const za = zc[k], zb = zc[k + 1];
       const openings = ports.filter(pt => pt.z0 < zb && pt.z1 > za).sort((a, b) => a.y0 - b.y0);
-      let bottom = yWall0;
+      let bottom = y0;
       for (const [j, pt] of openings.entries()) {
-        add(`${side}Wall${k}Below${j}`, 'kangWall', 'brick', x0, x1, bottom, Math.min(pt.y0, g.slabBottom), za, zb);
+        const top = Math.min(pt.y0, y1);
+        if (top > bottom) panels.push({ suffix: `${k}Below${j}`, y0: bottom, y1: top, z0: za, z1: zb });
         bottom = Math.max(bottom, pt.y1);
       }
-      add(`${side}Wall${k}`, 'kangWall', 'brick', x0, x1, bottom, g.slabBottom, za, zb);
+      if (y1 > bottom) panels.push({ suffix: k, y0: bottom, y1, z0: za, z1: zb });
+    }
+    return panels;
+  };
+  const wallWithPorts = (id, group, x0, x1, y0, y1, z0, z1, ports) => {
+    for (const panel of wallPanels(y0, y1, z0, z1, ports)) {
+      add(id + panel.suffix, group, 'brick', x0, x1, panel.y0, panel.y1, panel.z0, panel.z1);
     }
   };
   const leftPorts = [{ z0: g.portZ0, z1: g.portZ1, y0: g.inBot, y1: g.inTop }];
-  if (chimLeft) leftPorts.push({ z0: g.outZ0, z1: g.outZ1, y0: g.outBot, y1: g.outTop });
-  buildSideWall('left', g.kangX0, g.inX0, leftPorts);
-  buildSideWall('right', g.inX1, g.kangX1, chimLeft ? [] : [{ z0: g.outZ0, z1: g.outZ1, y0: g.outBot, y1: g.outTop }]);
+  const outletPort = { z0: g.outZ0, z1: g.outZ1, y0: g.outBot, y1: g.outTop };
+  if (chimLeft) leftPorts.push(outletPort);
+  // 房间外墙与炕墙共用同一组开口。回洞式的室外烟囱单独占用回程洞口。
+  g.roomLeftWall = wallPanels(0, p.roomH, -rw, p.roomW, stoveOut ? leftPorts : []);
+  // 在天花板的 X-Z 平面上按筒身投影留洞，显示天花板时也能看到贯通的烟囱。
+  const ceilingHoles = !chimOutside && p.chimH >= p.roomH && g.chimX0 < p.roomL + rw
+    ? [{ y0: g.chimX0, y1: g.chimX1, z0: g.chimZ0, z1: g.chimZ1 }] : [];
+  g.ceilingPanels = wallPanels(-rw, p.roomL + rw, -rw, p.roomW, ceilingHoles)
+    .map(({ y0: x0, y1: x1, z0, z1 }) => ({ x0, x1, z0, z1 }));
+  wallWithPorts('leftWall', 'kangWall', g.kangX0, g.inX0, yWall0, g.slabBottom, g.inZ0, g.inZ1, leftPorts);
+  wallWithPorts('rightWall', 'kangWall', g.inX1, g.kangX1, yWall0, g.slabBottom, g.inZ0, g.inZ1, chimLeft ? [] : [outletPort]);
 
   // 烟道隔墙
   const partBox = (i, xa, xb) => {
@@ -582,16 +565,26 @@ export function derive(p) {
     // 花洞挡砖
     if (p.flueType === 'huadong') {
       const step = Math.max(0.45, g.chW * 1.6);
-      const n = Math.max(2, Math.floor(g.partLen / step));
+      const brickLength = 0.12;
+      const planned = Math.max(2, Math.floor(g.partLen / step));
+      // 短炕内两块交错挡砖若相接，会把整道封死，此时每道只排一块。
+      const n = g.partLen / planned > brickLength + 1e-8 ? planned : 1;
+      const centers = Array.from({ length: n }, (_, k) => g.xA + (k + 0.5) * g.partLen / n);
+      const atDoor = centers.findIndex(x => Math.abs(x - cleanX) <= brickLength / 2 + 1e-8);
       g.baffles = [];
       for (let i = 0; i < g.nCh; i++) {
         const c = g.channels[i];
-        for (let k = 1; k <= n; k++) {
-          const x = g.xA + (k - 0.5) * (g.partLen / n);
-          const left = (i + k) % 2 === 0;
+        // 前排正对清扫口的挡砖靠烟道后侧，前侧留作进气；其余挡砖沿烟道交错。
+        const firstAtBack = i === g.nCh - 1 && atDoor >= 0 ? atDoor % 2 === 0 : i % 2 === 1;
+        for (const [k, x] of centers.entries()) {
+          const atBack = k % 2 === 0 ? firstAtBack : !firstAtBack;
           const w = g.chW * 0.5;
-          add(`baffle${i}_${k}`, 'partition', 'brick', x - 0.06, x + 0.06, g.yFloor, g.slabBottom, left ? c.z0 : c.z1 - w, left ? c.z0 + w : c.z1);
-          g.baffles.push({ x, z0: left ? c.z0 : c.z1 - w, z1: left ? c.z0 + w : c.z1 });
+          const x0 = x - brickLength / 2, x1 = x + brickLength / 2;
+          const z0 = atBack ? c.z0 : c.z1 - w, z1 = atBack ? c.z0 + w : c.z1;
+          add(`baffle${i}_${k + 1}`, 'partition', 'brick', x0, x1, g.yFloor, g.slabBottom, z0, z1);
+          const baffle = { x, x0, x1, z0, z1, gapZ: atBack ? (z1 + c.z1) / 2 : (c.z0 + z0) / 2 };
+          g.baffles.push(baffle);
+          c.baffles.push(baffle);
         }
       }
     }
@@ -617,9 +610,7 @@ export function derive(p) {
   add('kangyan', 'kangyan', 'wood', g.kangX0, g.kangX1, g.slabBottom + 0.02, g.kangH + 0.005, g.kangZ1 - 0.02, g.kangZ1 + 0.05);
 
   // 清扫口（炕洞门）——开在前墙靠烟道端
-  const cleanX = chimLeft ? g.xB - 0.15 : g.xA + 0.15;
-  g.cleanX = cleanX;
-  add('cleanout', 'cleanout', 'iron', cleanX - 0.06, cleanX + 0.06, g.yFloor + 0.03, g.yFloor + 0.15, g.kangZ1 - 0.005, g.kangZ1 + 0.02);
+  add('cleanout', 'cleanout', 'iron', cleanLeft, cleanRight, cleanBottom, cleanTop, g.kangZ1 - 0.005, g.kangZ1 + 0.02);
   // 架空炕通风口
   if (!isLuodi) {
     for (const fx of [0.3, 0.7]) {
@@ -660,11 +651,16 @@ export function derive(p) {
   const ix0 = cx0 + cw, ix1 = cx1 - cw, iz0 = cz0 + cw, iz1 = cz1 - cw;
   g.chimInX0 = ix0; g.chimInX1 = ix1; g.chimInZ0 = iz0; g.chimInZ1 = iz1;
   const chimSide = chimLeft ? 'chimL' : 'chimR';
-  const cxm = (cx0 + cx1) / 2, czm = (cz0 + cz1) / 2;
   add('chimBack', chimSide, 'brick', cx0, cx1, 0, p.chimH, cz0, iz0);
   add('chimFront', chimSide, 'brick', cx0, cx1, 0, p.chimH, iz1, cz1);
-  add('chimLeft', chimSide, 'brick', cx0, ix0, 0, p.chimH, iz0, iz1);
-  add('chimRight', chimSide, 'brick', ix1, cx1, 0, p.chimH, iz0, iz1);
+  // 朝炕的一侧与炕墙共用出烟口，喉道贯通到烟囱内皮。
+  if (chimLeft) {
+    add('chimLeft', chimSide, 'brick', cx0, ix0, 0, p.chimH, iz0, iz1);
+    wallWithPorts('chimRight', chimSide, ix1, cx1, 0, p.chimH, iz0, iz1, [outletPort]);
+  } else {
+    wallWithPorts('chimLeft', chimSide, cx0, ix0, 0, p.chimH, iz0, iz1, [outletPort]);
+    add('chimRight', chimSide, 'brick', ix1, cx1, 0, p.chimH, iz0, iz1);
+  }
   // 烟囱帽
   add('chimCap', chimSide, 'concrete', cx0 - 0.05, cx1 + 0.05, p.chimH, p.chimH + 0.04, cz0 - 0.05, cz1 + 0.05);
   add('chimCap2', chimSide, 'concrete', cx0 - 0.02, cx1 + 0.02, p.chimH + 0.10, p.chimH + 0.14, cz0 - 0.02, cz1 + 0.02);
@@ -686,6 +682,91 @@ export function derive(p) {
   add('inPort', 'port', 'port', g.throatX0 - 0.02, g.throatX1 + 0.02, g.inBot, g.inTop, g.portZ0, g.portZ1);
 
   g.boxes = B;
+
+  // 点火与停火共用炕洞净高、汇烟室和烟囱出口。
+  const airY = (g.yFlueMax + g.slabBottom) / 2;
+  const portY = (Math.max(g.yFlueMax, g.outBot) + g.outTop) / 2;
+  const farX = g.xB + mergeT / 2;
+  const collectorX = chimLeft ? g.xA - headT / 2 : farX;
+  const chimney = { kind: 'chimney', pts: [[collectorX, portY, g.outZ],
+    [chimLeft ? ix1 : ix0, portY, g.outZ], [cxm, portY, czm], g.chimOutlet] };
+
+  // 穿过喉眼的可用缝隙后才横向分烟，以免从进火口直穿分烟板。
+  const splitters = B.filter(b => b.group === 'partition' && b.wedge);
+  const firstSupply = chimLeft ? half : 0;
+  const entryZ = inletCenter(Math.max(g.fbZ0, g.portZ0, g.channels[firstSupply].z0),
+    Math.min(g.fbZ1, g.portZ1, g.inZ1), splitters);
+  const entryFloor = Math.max(g.grateY, g.yFloor, g.inBot);
+  const entryCeiling = Math.min(g.fireboxTop, g.inTop);
+  g.flow = [];
+  g.smokeRoutes = [];
+  if (entryZ === null || entryFloor >= entryCeiling || g.yFlueMax >= g.outTop) {
+    W('当前尺寸使进火口或出烟口没有贯通净空，无法显示完整烟气路径。');
+  } else {
+    const entryY = (entryFloor + entryCeiling) / 2;
+    const headX = (Math.max(...splitters.map(b => b.x1)) + g.xA) / 2;
+    const trunk = { kind: 'trunk', pts: [
+      [(g.fbX0 + g.fbX1) / 2, (g.grateY + g.fireboxTop) / 2, (g.fbZ0 + g.fbZ1) / 2],
+      [g.stoveX1, entryY, entryZ], [g.inX0, entryY, entryZ], [headX, airY, entryZ],
+    ] };
+    g.flow.push(trunk);
+    for (const c of g.channels.slice(firstSupply)) {
+      const farEnd = [farX, airY, c.zc];
+      const supply = { kind: 'supply', pts: [trunk.pts[3], [headX, airY, c.zc]] };
+      // 同时经过挡砖前、后两面的空隙中心，两块之间才换边。
+      for (const b of c.baffles) supply.pts.push([b.x0, airY, b.gapZ], [b.x1, airY, b.gapZ]);
+      supply.pts.push(farEnd);
+      const route = [trunk, supply];
+      g.flow.push(supply);
+      if (chimLeft) {
+        const returnZ = g.channels[g.nCh - 1 - c.i].zc;
+        const back = { kind: 'return', pts: [farEnd, [farX, airY, returnZ],
+          [collectorX, airY, returnZ], chimney.pts[0]] };
+        route.push(back);
+        g.flow.push(back);
+      } else {
+        supply.pts.push(chimney.pts[0]);
+      }
+      route.push(chimney);
+      g.smokeRoutes.push(route);
+    }
+    g.flow.push(chimney);
+  }
+  // 点火与停火的路径都在炕洞高度经过最右点（回洞式折返端，或右侧烟囱中心）。
+  const reachesRightWall = (chimLeft ? farX : cxm) >= p.roomL - 1e-9;
+  g.smokeHitsRightWall = g.smokeRoutes.length > 0 && reachesRightWall;
+  const rightOverrun = [kangOverrun.right, chimneyOverrun.right].filter(Boolean).join('、');
+  g.rightWallPauseReason = rightOverrun || (reachesRightWall ? '烟道与房间右墙相交' : '');
+  g.flowPauseReason = [g.rightWallPauseReason, kangOverrun.front].filter(Boolean).join('、');
+  if (g.flowPauseReason) {
+    // 各烟道的几何尺寸仍供图纸和诊断使用，点火动画只接收可通行的完整路线。
+    g.smokeRoutes = [];
+    W('烟气动画已暂停，通风动画已暂停。修正越界尺寸后自动恢复。');
+  }
+
+  // 停火通风：从清扫口进入最前一道炕洞，只在端部无隔墙处横穿炕宽。
+  const cleanY = (cleanBottom + cleanTop) / 2;
+  const front = g.channels[g.nCh - 1];
+  const frontZ = front.zc;
+  const ahead = front.baffles.filter(b => b.x1 > cleanX);
+  const ventZ = ahead.length && ahead[0].x0 <= cleanX ? ahead[0].gapZ : frontZ;
+  const pts = [
+    [cleanX, cleanY, g.kangZ1 + 0.06],
+    [cleanX, cleanY, g.inZ1],
+    [cleanX, airY, ventZ],
+  ];
+  for (const { x0, x1, gapZ } of ahead) {
+    if (x0 > cleanX) pts.push([x0, airY, gapZ]);
+    pts.push([x1, airY, gapZ]);
+  }
+  pts.push([farX, airY, frontZ]);
+  if (chimLeft) {
+    const returnZ = g.channels[0].zc;
+    pts.push([farX, airY, returnZ], [collectorX, airY, returnZ]);
+  }
+  pts.push(...chimney.pts);
+  g.ventHitsRightWall = reachesRightWall;
+  g.ventFlow = g.flowPauseReason ? [] : [{ pts, kind: 'vent' }];
 
   // ---------- 关键尺寸（供图纸标注） ----------
   g.dim = {

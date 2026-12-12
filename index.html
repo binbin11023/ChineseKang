@@ -82,7 +82,7 @@
         <span class="tlabel">效果</span>
         <button id="btnFire" class="tbtn on">🔥 点火</button>
         <button id="btnHeat" class="tbtn">🌡 热成像</button>
-        <button id="btnHeatPlay" class="tbtn" disabled>▶ 升温过程</button>
+        <button id="btnHeatPlay" class="tbtn" disabled>▶ 温度演示</button>
         <button id="btnXray" class="tbtn">👁 透视</button>
         <button id="btnLabels" class="tbtn">🏷 标注</button>
         <button id="btnNight" class="tbtn">🌙 夜间</button>
@@ -106,10 +106,13 @@
       <div id="canvas3d"></div>
       <div id="labels3d"></div>
       <div class="heat-legend" id="heatLegend" hidden>
-        <span id="heatMin">14℃</span>
-        <img id="heatBar" alt="热成像色带">
-        <span id="heatMax">58℃</span>
         <em id="heatNow"></em>
+        <div class="heat-scale">
+          <span id="heatMin"></span>
+          <div class="heat-track"><img id="heatBar" alt="炕面温度色带"><i id="heatMarker" aria-hidden="true"></i></div>
+          <span id="heatMax"></span>
+        </div>
+        <span>沿烟道的局部温差为示意。</span>
       </div>
       <div class="canvas-note" id="canvasNote"></div>
     </div>
