@@ -1,6 +1,7 @@
 // 三维场景：参数化火炕模型、展开视图、剖切、点火/烟气/热成像效果、步骤聚焦
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import * as TX from './textures.js';
 import { ROOM_WALL_T } from './geom.js';
 import { doorPoint, toLocal, toRoom } from './layout.js';
@@ -91,6 +92,9 @@ export class KangScene {
   constructor(el, labelEl, canvas) {
     this.el = el;
     this.labelEl = labelEl;
+    this.labelLines = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.labelLines.setAttribute('aria-hidden', 'true');
+    labelEl.appendChild(this.labelLines);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
@@ -103,7 +107,6 @@ export class KangScene {
     el.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#dfe6ee');
     this.camera = new THREE.PerspectiveCamera(40, 1, 0.05, 200);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -169,6 +172,7 @@ export class KangScene {
 
   _initTextures() {
     this.T = {
+      day: TX.backdrop('#f5f7f9', '#d3dce5'), night: TX.backdrop('#243246', '#0e141e'),
       brick: TX.brickTexture(), concrete: TX.concreteTexture('#b4b2ac'), concreteDark: TX.concreteTexture('#8f8d88'),
       slag: TX.slagTexture(), mortar: TX.mortarTexture(), wood: TX.woodTexture(),
       tile: TX.tileTexture(), vinyl: TX.vinylTexture(), mat: TX.matTexture(),
@@ -215,7 +219,7 @@ export class KangScene {
       case 'wallGhost': m = new THREE.MeshStandardMaterial({ map: T.wall, roughness: 0.95, transparent: true, opacity: 0.32, depthWrite: false }); break;
       case 'floor': m = new THREE.MeshStandardMaterial({ map: T.floor, roughness: 0.8 }); break;
       case 'ceiling': m = new THREE.MeshStandardMaterial({ color: '#f3f0e8', roughness: 0.95, side: THREE.DoubleSide }); break;
-      case 'quilt': m = new THREE.MeshStandardMaterial({ map: TX.fabricTexture('#c0543f'), roughness: 0.95 }); break;
+      case 'quilt': m = new THREE.MeshStandardMaterial({ map: TX.fabricTexture('#b94a32', true), roughness: 0.95 }); break;
       case 'sheet': m = new THREE.MeshStandardMaterial({ map: TX.fabricTexture('#e8e2d2'), roughness: 0.95 }); break;
       case 'pillow': m = new THREE.MeshStandardMaterial({ map: TX.fabricTexture('#f6f3ea'), roughness: 0.95 }); break;
       case 'table': m = new THREE.MeshStandardMaterial({ map: T.wood, roughness: 0.5, color: '#c99a66' }); break;
@@ -230,6 +234,12 @@ export class KangScene {
   }
 
   _initEffects() {
+    // 柔影独立于实体图层，避免将地坪外的投影当作可测量表面。
+    this.floorShadow = new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshBasicMaterial({
+      map: TX.floorShadow(), transparent: true, depthWrite: false, opacity: 0.36, toneMapped: false,
+    }));
+    this.floorShadow.rotation.x = -Math.PI / 2;
+    this.root.add(this.floorShadow);
     this.fire = new THREE.Group();
     this.flames = [];
     for (let i = 0; i < 7; i++) {
@@ -312,6 +322,9 @@ export class KangScene {
     };
     floor(-wt, roomL + wt, 0);
     if (g.stoveOut) floor(g.stoveX0 - 0.35, -wt, -0.02);
+    const startX = g.stoveOut ? g.stoveX0 - 0.35 : -wt;
+    this.floorShadow.position.set((startX + roomL + wt) / 2, -0.085, roomW / 2);
+    this.floorShadow.scale.set((roomL + wt - startX) * 4 / 3, (roomW + wt * 2) * 4 / 3, 1);
 
     // u 沿墙，v 从内皮向室外。门窗框、穿墙洞和实体墙共享开口边界。
     const wallBlock = (side, u0, u1, y0, y1, v0, v1, mat, name = '') => {
@@ -392,24 +405,29 @@ export class KangScene {
     // 家具
     const fu = grp('furniture');
     const kx = (g.kangX0 + g.kangX1) / 2;
-    const mat = addMesh(fu, boxUV(g.kangL * 0.94, 0.07, g.kangW * 0.86, 1, 1), this._mat('sheet'));
+    const mat = addMesh(fu, new RoundedBoxGeometry(g.kangL * 0.94, 0.07, g.kangW * 0.86, 2, 0.026), this._mat('sheet'));
     mat.position.set(kx, g.kangH + 0.035, g.kangW * 0.5);
-    const q = addMesh(fu, boxUV(g.kangL * 0.55, 0.12, g.kangW * 0.7, 0.6, 0.6), this._mat('quilt'));
-    q.position.set(g.kangX1 - g.kangL * 0.3, g.kangH + 0.13, g.kangW * 0.48);
-    const pl = addMesh(fu, boxUV(0.42, 0.1, 0.26, 0.4, 0.4), this._mat('pillow'));
-    pl.position.set(g.kangX1 - g.kangL * 0.3, g.kangH + 0.24, g.kangW * 0.48);
-    const tb = addMesh(fu, boxUV(0.62, 0.04, 0.42, 1, 1), this._mat('table'));
-    tb.position.set(g.kangX0 + g.kangL * 0.26, g.kangH + 0.3, g.kangW * 0.5);
-    for (const [dx, dz] of [[-0.27, -0.17], [0.27, -0.17], [-0.27, 0.17], [0.27, 0.17]]) {
-      const leg = addMesh(fu, boxUV(0.04, 0.26, 0.04, 1, 1), this._mat('table'));
-      leg.position.set(g.kangX0 + g.kangL * 0.26 + dx, g.kangH + 0.17, g.kangW * 0.5 + dz);
+    const q = addMesh(fu, new RoundedBoxGeometry(g.kangL * 0.52, 0.12, g.kangW * 0.7, 3, 0.055), this._mat('quilt'));
+    q.position.set(g.kangX1 - g.kangL * 0.31, g.kangH + 0.13, g.kangW * 0.48);
+    const pl = addMesh(fu, new RoundedBoxGeometry(0.45, 0.11, 0.27, 3, 0.052), this._mat('pillow'));
+    pl.position.set(q.position.x, g.kangH + 0.245, g.kangW * 0.30);
+    // 小炕按左侧净宽缩短炕桌。整桌跟随铺面的季节厚度，桌脚始终落在表面。
+    const table = this.kangTable = new THREE.Group();
+    fu.add(table);
+    const tableWidth = Math.min(0.62, g.kangL * 0.35);
+    table.position.set(g.kangX0 + g.kangL * 0.23, g.kangH, g.kangW * 0.5);
+    const tb = addMesh(table, new RoundedBoxGeometry(tableWidth, 0.04, 0.42, 1, 0.01), this._mat('table'));
+    tb.position.y = 0.28;
+    for (const dx of [-1, 1]) for (const dz of [-1, 1]) {
+      const leg = addMesh(table, boxUV(0.04, 0.26, 0.04, 1, 1), this._mat('table'));
+      leg.position.set(dx * (tableWidth / 2 - 0.04), 0.13, dz * 0.17);
     }
     // 冬季被褥 / 夏季竹凉席（按季节切换显示）
     this.winterBedding = [mat, q, pl];
     const summerMat = addMesh(fu, boxUV(g.kangL * 0.96, 0.02, g.kangW * 0.9, 0.9, 0.9), this._mat('mat', 'furniture'));
     summerMat.position.set(kx, g.kangH + 0.012, g.kangW * 0.5);
-    const summerPillow = addMesh(fu, boxUV(0.42, 0.09, 0.26, 0.4, 0.4), this._mat('pillow'));
-    summerPillow.position.set(g.kangX1 - g.kangL * 0.3, g.kangH + 0.07, g.kangW * 0.48);
+    const summerPillow = addMesh(fu, new RoundedBoxGeometry(0.42, 0.09, 0.26, 2, 0.042), this._mat('pillow'));
+    summerPillow.position.set(pl.position.x, g.kangH + 0.067, pl.position.z);
     this.summerBedding = [summerMat, summerPillow];
 
     // —— 放线（墨线）——
@@ -525,18 +543,18 @@ export class KangScene {
     add('finish', `炕面装饰（${finName}）`, kx, g.kangH, g.kangW * 0.5, 'hot');
     add('plaster', `找平抹面 ${(p.plasterT * 1000).toFixed(0)}mm`, kx, g.slabTop + p.plasterT / 2, g.kangW * 0.78);
     add('slab', `炕面板 ${(p.slabT * 1000).toFixed(0)}mm`, kx, g.slabBottom + p.slabT / 2, g.kangW * 0.25);
-    add('partition', `烟道隔墙 ×${g.nCh - 1} · 烟道宽 ${(g.chW * 1000).toFixed(0)}mm`, kx, g.yFloor + p.flueH / 2, g.kangW * 0.5);
+    add('partition', `隔墙 ×${g.nCh - 1} · 道宽 ${(g.chW * 1000).toFixed(0)}mm`, kx, g.yFloor + p.flueH / 2, g.kangW * 0.5);
     add('kangWall', `炕墙 ${(p.wallT * 1000).toFixed(0)}mm`, kx, g.slabBottom / 2, g.kangW + 0.02);
-    add('ins', `保温蓄热层 ${(p.insT * 1000).toFixed(0)}mm + 找坡 ${(g.riseTotal * 1000).toFixed(0)}mm`, kx, g.yFloor / 2, g.kangW * 0.62);
+    add('ins', `保温 ${(p.insT * 1000).toFixed(0)}mm · 坡差 ${(g.riseTotal * 1000).toFixed(0)}mm`, kx, g.yFloor / 2, g.kangW * 0.62);
     if (p.type === 'luodi') add('damp', '防潮层 30mm', kx, 0.015, g.kangW * 0.9);
     else add('base', '架空底板 100mm', kx, g.airGap + 0.05, g.kangW * 0.9);
     add('stove', `${g.stoveOut ? '室外' : '室内'}灶台 ${(g.stoveH * 1000).toFixed(0)}mm`, (g.stoveX0 + g.stoveX1) / 2, g.stoveH, (g.stoveZ0 + g.stoveZ1) / 2, 'hot');
     if (g.stoveOut) add('stove', `过墙烟道 ${(g.throatLen * 1000).toFixed(0)}mm`, (g.throatX0 + g.throatX1) / 2, g.inTop + 0.12, g.inZ, 'fire');
-    add(g.chimLeft ? 'chimL' : 'chimR', `烟囱 内径 ${(p.chimIn * 1000).toFixed(0)}mm × 高 ${p.chimH}m`, (g.chimX0 + g.chimX1) / 2, Math.min(p.chimH, p.roomH) * 0.72, g.chimZ1);
+    add(g.chimLeft ? 'chimL' : 'chimR', `烟囱内径 ${(p.chimIn * 1000).toFixed(0)}mm · 高 ${p.chimH}m`, (g.chimX0 + g.chimX1) / 2, Math.min(p.chimH, p.roomH) * 0.72, g.chimZ1);
     add('port', `进火口 ${(p.inW * 1000).toFixed(0)}×${(p.inH * 1000).toFixed(0)}`, g.kangX0, (g.inBot + g.inTop) / 2, g.inZ, 'fire');
     add('port', `出烟口 ${(p.outW * 1000).toFixed(0)}×${(p.outH * 1000).toFixed(0)}`, g.chimLeft ? g.kangX0 : g.kangX1, (g.outBot + g.outTop) / 2, g.outZ, 'fire');
-    add('cleanout', '清扫口（封炕期打开通风）', g.cleanX, g.yFloor + 0.09, g.kangZ1 + 0.03, 'cool');
-    add(g.chimLeft ? 'chimL' : 'chimR', '烟囱口防雨帽 + 防鸟网', (g.chimX0 + g.chimX1) / 2, Math.min(p.chimH, p.roomH + 1.2) * 0.95, g.chimZ1, 'cool');
+    add('cleanout', '清扫口', g.cleanX, g.yFloor + 0.09, g.kangZ1 + 0.03, 'cool');
+    add(g.chimLeft ? 'chimL' : 'chimR', '烟囱口防雨帽 + 防鸟网', ...g.chimOutlet, 'cool');
   }
 
   _clearLabels() {
@@ -579,9 +597,11 @@ export class KangScene {
     if (this.cleanoutDoor) this.cleanoutDoor.rotation.y = burning ? 0 : -Math.PI / 2;
     for (const m of (this.winterBedding || [])) m.visible = burning;
     for (const m of (this.summerBedding || [])) m.visible = s.season === 'summer';
+    if (this.kangTable) this.kangTable.position.y = this.g.kangH + (burning ? 0.07 : s.season === 'summer' ? 0.022 : 0);
     for (const [name, group] of Object.entries(this.groups)) {
       group.visible = this.layerAvailable(name) && !this.hiddenLayers.has(name);
     }
+    this.floorShadow.visible = this.getLayerVisible('room');
     this._applyHeat();
     if (this.ceilingMesh) this.ceilingMesh.visible = s.ceiling;
     const showLbl = s.labels || s.explode > 0.12;
@@ -589,6 +609,7 @@ export class KangScene {
     const sig = `${showLbl}|${offSeason}|${s.explode > 0.12}`;
     if (this._lblApplied !== sig) {
       this._lblApplied = sig;
+      this.labelLines.style.display = showLbl ? '' : 'none';
       // 停火期只留封炕相关的蓝色标注，避免与构造标注挤在一起
       for (const l of this.labels) {
         l.el.style.display = showLbl && (!offSeason || s.explode > 0.12 || l.tone === 'cool') ? '' : 'none';
@@ -600,12 +621,12 @@ export class KangScene {
 
   _applyLight() {
     const night = this.state.night;
-    this.scene.background.set(night ? '#0f141c' : '#dfe6ee');
-    this.hemi.intensity = night ? 0.18 : 1.1;
+    this.scene.background = night ? this.T.night : this.T.day;
+    this.hemi.intensity = night ? 0.38 : 1.1;
     this.hemi.color.set(night ? '#6f86b5' : '#ffffff');
-    this.sun.intensity = night ? 0.12 : 2.0;
+    this.sun.intensity = night ? 0.25 : 2.0;
     this.sun.color.set(night ? '#8fa6d8' : '#fff6e6');
-    this.fill.intensity = night ? 0.08 : 0.5;
+    this.fill.intensity = night ? 0.16 : 0.5;
     this.renderer.toneMappingExposure = night ? 1.25 : 1.05;
   }
 
@@ -614,6 +635,12 @@ export class KangScene {
     const sig = c.on ? `${c.axis}:${c.pos.toFixed(4)}` : '';
     if (this._clipSig === sig) return;
     this._invalidate();
+    // 拖动时只改变剖切平面方程，着色器的平面数量不变。
+    if (c.on && this._clipSig) {
+      this.clipPlanes[0].setComponents(c.axis === 'x' ? -1 : 0, 0, c.axis === 'x' ? 0 : -1, c.pos);
+      this._clipSig = sig;
+      return;
+    }
     this._clipSig = sig;
     this.clipPlanes = c.on ? [new THREE.Plane(
       c.axis === 'x' ? new THREE.Vector3(-1, 0, 0) : new THREE.Vector3(0, 0, -1), c.pos)] : [];
@@ -744,9 +771,11 @@ export class KangScene {
       const explode = view === 'explode' ? 1 : this.state.explode;
       let distance = to.p.distanceTo(to.t);
       const { roomL, roomW } = this.g.layout;
-      const floor = { group: 'room', x0: this.g.stoveOut ? this.g.stoveX0 - 0.35 : -ROOM_WALL_T,
-        x1: roomL + ROOM_WALL_T, y0: -0.08, y1: 0, z0: -ROOM_WALL_T, z1: roomW + ROOM_WALL_T };
-      const bounds = ['iso', 'top', 'explode'].includes(view) ? [...this.g.boxes, floor] : this.g.boxes;
+      // 斜视时墙顶比墙脚更接近镜头。室外灶的地坪单独计入，避免为不存在的外墙留白。
+      const room = { group: 'room', x0: -ROOM_WALL_T, x1: roomL + ROOM_WALL_T,
+        y0: -0.08, y1: this.p.roomH + 0.05, z0: -ROOM_WALL_T, z1: roomW + ROOM_WALL_T };
+      const bounds = [...this.g.boxes, room];
+      if (this.g.stoveOut) bounds.push({ ...room, x0: this.g.stoveX0 - 0.35, x1: -ROOM_WALL_T, y1: 0 });
       for (const b of bounds) {
         const [dx, dy, dz] = EXPLODE[b.group];
         for (const x of [b.x0, b.x1]) for (const y of [b.y0, b.y1]) for (const z of [b.z0, b.z1]) {
@@ -920,9 +949,10 @@ export class KangScene {
           });
         }
       }
-      if (s.labels || s.explode > 0.12) this._projectLabels();
     }
     this.renderer.render(this.scene, this.camera);
+    // render 后相机和各图层的世界矩阵才是本帧的值。只更新火焰、粒子时无需重排标注。
+    if (this._dirty && (s.labels || s.explode > 0.12)) this._projectLabels();
     this.onRendered?.();
     this._dirty = false;
   }
@@ -944,16 +974,32 @@ export class KangScene {
 
   _projectLabels() {
     const w = this.el.clientWidth, h = this.el.clientHeight;
-    const v = new THREE.Vector3();
-    for (const l of this.labels) {
-      v.copy(l.pos);
-      const gr = this.groups[l.group];
-      if (gr) v.add(gr.position);
-      v.applyMatrix4(this.root.matrixWorld).project(this.camera);
-      if (v.z > 1 || v.z < -1) { l.el.style.opacity = '0'; continue; }
-      l.el.style.opacity = gr && !gr.visible ? '0' : '1';
-      l.el.style.transform = `translate(-50%,-50%) translate(${((v.x + 1) / 2 * w).toFixed(1)}px,${((1 - v.y) / 2 * h).toFixed(1)}px)`;
+    const legend = this.el.parentElement.querySelector('.heat-legend');
+    const top = legend.offsetTop + legend.offsetHeight + 6;
+    const v = new THREE.Vector3(), items = [], hidden = [];
+    for (const { group, el, pos } of this.labels) {
+      const gr = this.groups[group];
+      if (el.style.display === 'none') continue;
+      if (!gr?.visible) { hidden.push(el); continue; }
+      v.copy(pos).applyMatrix4(gr.matrixWorld);
+      const clipped = this.clipPlanes.some(plane => plane.distanceToPoint(v) < 0);
+      v.project(this.camera);
+      const show = !clipped && Math.max(Math.abs(v.x), Math.abs(v.y), Math.abs(v.z)) <= 1;
+      if (show) items.push({ el, x: (v.x + 1) * w / 2, y: (1 - v.y) * h / 2, w: el.offsetWidth, h: el.offsetHeight });
+      else hidden.push(el);
     }
+    placeLabels(items, w, top, h - 6);
+    for (const el of hidden) el.style.visibility = 'hidden';
+    const lines = [];
+    for (const item of items) {
+      const { el, x, y, left, top } = item;
+      el.style.visibility = '';
+      el.style.transform = `translate(${left}px,${top}px)`;
+      const end = left < w / 2 ? left + item.w : left;
+      lines.push(`<path d="M${x} ${y} L${end} ${top + item.h / 2}"/><circle cx="${x}" cy="${y}" r="2"/>`);
+    }
+    const color = this.state.night ? '#e6edf5' : '#485766';
+    this.labelLines.innerHTML = `<g stroke="${color}" fill="${color}" opacity=".8">${lines.join('')}</g>`;
   }
 
   resize() {
@@ -961,7 +1007,7 @@ export class KangScene {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    if (this._alignView && !this.animTarget) this.setView(this._lastView, true);
+    if (this._alignView) this.setView(this._lastView, !this.animTarget);
     this._invalidate();
   }
 
@@ -969,6 +1015,44 @@ export class KangScene {
     this._invalidate();
     this._tick();
     return this.renderer.domElement.toDataURL('image/png');
+  }
+}
+
+// 按锚点左右分列，以实际高度均分换行后的标注。每列按纵坐标排序，保持引线顺序。
+export function placeLabels(items, width, top, bottom) {
+  items.sort((a, b) => a.x - b.x);
+  const height = list => list.reduce((sum, item) => sum + item.h, 0);
+  const half = height(items) / 2;
+  let split = 0, used = 0;
+  for (const item of items) {
+    const center = used + item.h / 2;
+    if (center > half || (center === half && item.x > width / 2)) break;
+    split++;
+    used += item.h;
+  }
+  for (const [side, column] of [items.slice(0, split), items.slice(split)].entries()) {
+    column.sort((a, b) => a.y - b.y);
+    const gap = THREE.MathUtils.clamp(Math.floor((bottom - top - height(column)) / Math.max(1, column.length - 1)), 0, 7);
+    // 先紧密排好，再按锚点计算每项希望下移的距离。相邻位移必须递增，否则合并取均值。
+    const stacks = [];
+    let cursor = top;
+    for (const item of column) {
+      item.left = side ? width - item.w - 6 : 6;
+      item.top = cursor;
+      let offset = item.y - item.h / 2 - cursor, count = 1;
+      while (stacks.length && stacks[stacks.length - 1].offset > offset) {
+        const prev = stacks.pop();
+        offset = (prev.offset * prev.count + offset * count) / (prev.count + count);
+        count += prev.count;
+      }
+      stacks.push({ offset, count });
+      cursor += item.h + gap;
+    }
+    let i = 0;
+    for (const { offset, count } of stacks) {
+      const dy = Math.round(THREE.MathUtils.clamp(offset, 0, bottom - cursor + gap));
+      for (let j = 0; j < count; j++) column[i++].top += dy;
+    }
   }
 }
 

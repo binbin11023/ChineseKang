@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchBrowser, url } from './browser.mjs';
+import { checkTemperatureCharts } from './charts.mjs';
 import { PRESETS } from '../src/params.js';
 
 const browser = await launchBrowser();
@@ -27,12 +28,13 @@ try {
   await open('#heat=1&p=' + encodeURIComponent(JSON.stringify(params)));
   await page.waitForFunction(() => __kang.scene3d?.renderer.info.render.triangles > 0);
   await check(() => {
-    const rects = [...document.querySelectorAll('#tabBody svg rect')];
+    const rects = [...document.querySelectorAll('[data-chart=day] svg rect')];
     const last = rects.at(-1);
     return rects.every(r => r.width.baseVal.value > 0) && rects.some(r => r.getAttribute('fill') === '#f6c88f') &&
       Math.abs(last.x.baseVal.value + last.width.baseVal.value - 392) < 0.2 &&
       !/NaN|Infinity|undefined/.test(document.querySelector('#tabBody').innerHTML);
   }, '重叠与跨午夜的时段应完整显示至 24:00');
+  await checkTemperatureCharts(page);
   const original = await page.evaluateHandle(() => __kang.scene3d.groups.slab);
   await page.select('[data-key=climate] select', 'dongbei');
   await page.waitForFunction(() => __kang.state.r.econ.heatDays === 180);
@@ -105,6 +107,11 @@ try {
   await click('#btnCalibrate');
   await (await page.$('#calFile')).uploadFile(csv);
   await page.waitForFunction(() => document.querySelectorAll('#calPreview table').length === 2);
+  const draft = await page.$eval('#calData', el => el.value);
+  await (await page.$('#calFile')).uploadFile(badFile);
+  await page.waitForFunction(() => document.querySelector('#calStatus').textContent.includes('原草稿已保留'));
+  assert.equal(await page.$eval('#calData', el => el.value), draft);
+  await check(() => !document.querySelector('#calSave').disabled, '无效测温文件不应阻止保存原草稿');
   await click('#calSave');
   assert.match(await readFile(await download('measurements'), 'utf8'), /时刻,炕面,室温\r\n00:00,30,15/);
   await click('[data-tab=steps]');
@@ -140,6 +147,19 @@ try {
     await page.select('#preset', key);
     await check(() => !__kang.state.g.layoutWarnings.length && __kang.scene3d.flowPts.length &&
       __kang.state.p.prices.transport === 108.01, '预设布局和报价 ' + key);
+  }
+  for (const season of ['spring', 'summer', 'autumn', 'winter']) {
+    await click('#seasonSel [data-season=' + season + ']');
+    await check(() => {
+      const { kangTable, winterBedding, summerBedding, g } = __kang.scene3d;
+      const base = [winterBedding[0], summerBedding[0]].find(mesh => mesh.visible);
+      base?.geometry.computeBoundingBox();
+      const top = base ? base.position.y + base.geometry.boundingBox.max.y : g.kangH;
+      return kangTable.children.slice(1).every(leg => {
+        leg.geometry.computeBoundingBox();
+        return Math.abs(kangTable.position.y + leg.position.y + leg.geometry.boundingBox.min.y - top) < 1e-6;
+      });
+    }, '桌脚与当前季节的铺面对齐 ' + season);
   }
   await click('#btnBuild');
   await click('#bbPlay');

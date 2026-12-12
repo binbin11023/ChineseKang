@@ -316,7 +316,9 @@ try {
   await click('#seasonSel [data-season=winter]');
   await check(() => !document.querySelector('#btnHeat').classList.contains('on') &&
     document.querySelector('#heatLegend').hidden && document.querySelector('#btnHeatPlay').disabled, '冬季图例');
+  await click('#btnLayers');
   await click('[data-layer=slab]');
+  await click('#btnLayers');
   await page.select('#preset', 'outdoor');
   await check(() => __kang.state.g.stoveOut && !__kang.scene3d.groups.slab.visible &&
     document.querySelector('[data-layer=slab]').getAttribute('aria-pressed') === 'false', '预设与图层');

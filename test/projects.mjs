@@ -119,3 +119,34 @@ test('多列对比以当前方案为基准，金额按分显示差值，名称�
   assert.match(html, /<small>-750\.00<\/small>/);
   assert.doesNotMatch(html, /NaN|Infinity|undefined|<small>[+-]0\.00<\/small>/);
 });
+
+test('只看差异保留左右镜像与门窗实际位置，自动避让按最终落点比较', () => {
+  const a = design(), mirror = design(), openings = design();
+  mirror.params.stoveSide = 'right';
+  Object.assign(openings.params, { doorOffset: 4.5, windowOffset: 2.1 });
+  const html = comparisonHTML(a, [
+    { name: '镜像', snapshot: mirror }, { name: '门窗移位', snapshot: openings },
+  ], { differencesOnly: true });
+  assert.match(html, /data-metric="layout".*左端.*右端/);
+  assert.match(html, /data-metric="door".*右墙 · 距前端 0\.6 · 宽 0\.9/);
+  assert.match(html, /data-metric="window".*后墙 · 距右端 0 · 1\.5 × 1\.2/);
+  assert.doesNotMatch(html, /data-metric="(?:climate|room|total|surface)"/);
+  Object.assign(openings.params, { doorW: 1.5, roomL: 2.4, roomW: 2.2, windowW: 2.3, kangW: 2.2, kangL: 2 });
+  assert.equal(projectMetrics(openings).door, '未布置');
+});
+
+test('切换差异筛选可复用同一份设计，改价后重新计算，指标相同时提供提示', () => {
+  const a = design(), b = design();
+  const settings = { differencesOnly: true, cache: new Map() };
+  const compare = () => comparisonHTML(a, [{ name: '备份', snapshot: b }], settings);
+  b.calibration = createCalibration(b.params, [{ time: '08:00', room: 12 }]);
+  assert.match(compare(), /均与当前方案一致/);
+  assert.equal(settings.cache.size, 1);
+  b.params.prices.transport += 0.01;
+  const html = compare();
+  assert.deepEqual([...html.matchAll(/data-metric="(\w+)"/g)].map(m => m[1]), ['transport', 'total']);
+  assert.match(html, /<small>\+0\.01<\/small>/);
+  settings.differencesOnly = false;
+  assert.match(compare(), /data-metric="room"/);
+  assert.equal(settings.cache.size, 2);
+});

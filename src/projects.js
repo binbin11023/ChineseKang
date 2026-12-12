@@ -1,5 +1,6 @@
 import { CLIMATES, FLUE_TYPES, FUELS, derive } from './geom.js';
 import { compute } from './calc.js';
+import { WALL_NAMES } from './layout.js';
 
 export const PROJECTS_KEY = 'huokang-projects-v1';
 const nameLimit = 40;
@@ -89,11 +90,20 @@ export function projectMetrics({ params: p }) {
   const fuel = r.forecast.fuel;
   const qty = key => r.bom.find(item => item.key === key)?.qty ?? 0;
   const pending = r.bom.filter(item => item.included && item.price === null).map(item => item.name);
+  // 自动避让可能改变所在墙或位置，对比图纸上的实际落点。
+  function opening(o, size) {
+    if (!o) return '未布置';
+    const horizontal = o.wall === 'back' || o.wall === 'front';
+    const gap = (horizontal ? p.roomL : p.roomW) - o.roomStart - o.width;
+    return `${WALL_NAMES[o.wall]} · 距${horizontal ? '右' : '前'}端 ${Number(gap.toFixed(3))} · ${size}`;
+  }
   return {
     climate: CLIMATES[p.climate].name, room: `${p.roomL} × ${p.roomW}`,
     kang: `${g.kangL.toFixed(2)} × ${g.kangW.toFixed(2)}`,
-    layout: `${g.layout.kangWallName} · ${g.layout.facingName}`,
+    layout: `${g.layout.kangWallName} · ${p.stoveSide === 'right' ? '右端' : '左端'} · 朝${g.layout.facingName}`,
     design: (g.stoveOut ? '室外灶' : '室内灶') + ' · ' + FLUE_TYPES[p.flueType].short,
+    door: opening(g.layout.door, `宽 ${p.doorW}`),
+    window: opening(g.layout.window, `${p.windowW} × ${p.windowH}`),
     warnings: r.checks.filter(item => item.level === 'warn').length,
     surface: r.sim.statK.avg, indoor: r.sim.statR.avg,
     fuel: FUELS[p.fuel].name, ...fuel,
@@ -105,7 +115,8 @@ export function projectMetrics({ params: p }) {
 
 const metrics = [
   ['climate', '气候区'], ['room', '房间长宽 (m)'], ['kang', '炕面长宽 (m)'],
-  ['layout', '炕靠墙 · 灶朝向'], ['design', '灶台与烟道'],
+  ['layout', '炕靠墙 · 灶位与朝向'], ['design', '灶台与烟道'],
+  ['door', '房门位置与宽 (m)'], ['window', '窗户位置与宽高 (m)'],
   ['warnings', '需调整 (项)', 0], ['surface', '炕面均温 (℃)', 1], ['indoor', '室内均温 (℃)', 1],
   ['fuel', '燃料'], ['perDay', '日投料 (kg)', 1], ['heatDays', '采暖期 (天)', 0],
   ['perSeason', '采暖季用量 (kg)', 1], ['fuelPrice', '燃料单价 (元/kg)', 2], ['costSeason', '采暖季燃料费 (元)', 2],
@@ -119,21 +130,28 @@ const metrics = [
 // 用户命名仅出现在文本节点中。
 const esc = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-export function comparisonHTML(current, selected) {
-  const columns = [projectMetrics(current), ...selected.map(item => projectMetrics(item.snapshot))];
+export function comparisonHTML(current, selected, { differencesOnly = false, cache = new Map() } = {}) {
+  // 对比只依赖设计和报价。同一弹窗内勾选、筛选和重命名均可复用已算过的列。
+  const columns = [current, ...selected.map(item => item.snapshot)].map(snapshot => {
+    const key = JSON.stringify(snapshot.params);
+    if (!cache.has(key)) cache.set(key, projectMetrics(snapshot));
+    return cache.get(key);
+  });
   const head = selected.map(item => `<th scope="col">${esc(item.name)}</th>`).join('');
   const rows = metrics.map(([key, label, decimals]) => {
-    const cells = columns.map(column => {
-      if (decimals === undefined) return `<td>${esc(column[key])}</td>`;
-      // 先按显示精度取整，避免差值与两列显示值相减的结果不一致。
-      const scale = 10 ** decimals;
-      const value = Math.round(column[key] * scale);
-      const delta = value - Math.round(columns[0][key] * scale);
+    // 筛选和差值共用显示精度，避免出现看不出差异的行。
+    const scale = 10 ** (decimals ?? 0);
+    const values = columns.map(c => decimals === undefined ? c[key] : Math.round(c[key] * scale));
+    if (differencesOnly && values.every(value => value === values[0])) return '';
+    const cells = values.map(value => {
+      if (decimals === undefined) return `<td>${esc(value)}</td>`;
+      const delta = value - values[0];
       const diff = delta ? `<small>${delta > 0 ? '+' : ''}${(delta / scale).toFixed(decimals)}</small>` : '';
       return `<td>${(value / scale).toFixed(decimals)}${diff}</td>`;
     }).join('');
     return `<tr data-metric="${key}"><th scope="row">${label}</th>${cells}</tr>`;
   }).join('');
+  if (!rows) return '<p role="status">所选方案的表中指标均与当前方案一致。</p>';
   return `<table aria-label="方案对比"><thead><tr><th scope="col">指标</th><th scope="col">当前方案</th>${head}</tr></thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -160,12 +178,16 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
       <h4 id="projectCount"></h4>
       <ul id="projectList" aria-labelledby="projectCount"></ul>
       <section id="projectResults" hidden>
-        <h4>方案对比</h4>
+        <div class="project-heading">
+          <h4>方案对比</h4>
+          <label class="fchk"><input type="checkbox" id="projectDifferences" aria-controls="projectComparison">只看差异</label>
+        </div>
         <p>蓝字为所选方案与当前方案的差值。均温按原始模型模拟 24 小时，不含实测校准。燃料费按各自投料和采暖期估算，单独列出。预算仅计已报价项目，含运费和已选用品。</p>
         <div id="projectComparison" role="region" aria-label="左右滚动查看对比表" tabindex="0"></div>
       </section>
     </div>`;
   const list = $('#projectList'), status = $('#projectStatus'), input = $('#projectName');
+  const differences = $('#projectDifferences'), cache = new Map();
   let library;
   const selected = new Set();
   function feedback(text, error = false) {
@@ -175,8 +197,11 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
   function compare() {
     const entries = library.items.filter(item => selected.has(item.name));
     $('#projectResults').hidden = !entries.length;
-    $('#projectComparison').innerHTML = entries.length ? comparisonHTML(getSnapshot(), entries) : '';
+    $('#projectComparison').innerHTML = entries.length ? comparisonHTML(getSnapshot(), entries, {
+      differencesOnly: differences.checked, cache,
+    }) : '';
   }
+  differences.onchange = compare;
   function render() {
     const { items } = library;
     $('#projectCount').textContent = items.length ? `已保存 ${items.length} 个方案 · 勾选后与当前方案对比` : '还没有保存方案';
@@ -256,6 +281,8 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
   return () => {
     input.value = '';
     selected.clear();
+    cache.clear();
+    differences.checked = false;
     feedback('');
     library = null;
     try {

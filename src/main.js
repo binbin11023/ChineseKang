@@ -5,6 +5,7 @@ import { FIELDS, SCHEMA, MAX_PRICE, loadParams, importDesign, parseDesignFile, p
 import { normalizeCalibration, openCalibration, calibrationSummary, measurementCSV } from './calibration.js';
 import { initProjects } from './projects.js';
 import { initDimensions } from './dimensions.js';
+import { bindTemperatureCharts } from './charts.js';
 import { KangScene } from './scene.js';
 import { planSVG, sectionASVG, sectionBSVG, axonSVG } from './draw.js';
 import { STEPS, resolveStep, BUILD_LAYERS, buildLayersUpTo, buildNewNames } from './steps.js';
@@ -79,10 +80,17 @@ const setP = (k, v) => {
 };
 
 // ================= 表单 =================
+function syncRange(input, value) {
+  input.value = value;
+  const percent = (input.valueAsNumber - input.min) / (input.max - input.min) * 100;
+  input.style.setProperty('--fill', percent + '%');
+}
+
 function buildForm() {
   const root = $('#formRoot');
   root.innerHTML = '';
-  for (const gdef of SCHEMA) {
+  for (const [index, gdef] of SCHEMA.entries()) {
+    $('#paramJump').add(new Option(gdef.group, index));
     const d = document.createElement('details');
     d.className = 'fgroup';
     if (gdef.open) d.open = true;
@@ -145,12 +153,17 @@ function buildForm() {
           <input type="number" aria-label="${it.label}（${it.unit}）" min="${it.min}" max="${it.max}" step="${it.step}"></div>
           ${it.note ? `<div class="fnote">${it.note}</div>` : ''}`;
         const rg = row.querySelector('input[type=range]'), nb = row.querySelector('input[type=number]');
-        rg.value = val; nb.value = val;
+        syncRange(rg, val);
+        nb.value = rg.value;
         const apply = (raw) => {
-          if (raw === '' || !Number.isFinite(Number(raw))) { nb.value = getP(it.k) / sc; return; }
-          rg.value = raw;
+          if (raw === '' || !Number.isFinite(Number(raw))) { nb.value = rg.value; return; }
+          syncRange(rg, raw);
           const v = rg.valueAsNumber;
           nb.value = rg.value;
+          if (Math.abs(v - Number(raw)) > 1e-8) {
+            toast(`${it.label}范围 ${it.min}–${it.max} ${it.unit}，步长 ${it.step}，已调整为 ${v} ${it.unit}`);
+          }
+          if (getP(it.k) === v * sc) return;
           setP(it.k, v * sc);
           onParamChange(it.k);
         };
@@ -195,8 +208,8 @@ function syncForm() {
     else if (it.type !== 'button') {
       const v = getP(k) / (it.scale || 1);
       const range = row.querySelector('input[type=range]');
-      if (range) range.value = v;
-      row.querySelector('input[type=number]').value = v;
+      if (range) syncRange(range, v);
+      row.querySelector('input[type=number]').value = range ? range.value : v;
     }
   }
   applyDeps();
@@ -292,9 +305,13 @@ function updateCanvasNote() {
       : visible ? '蓝色为炕洞通风气流' : '开启透视查看通风气流';
     seasonTxt = `${S.name.split(' · ')[0]} · 停火（${ventNote}）`;
   }
-  $('#canvasNote').innerHTML = `当前方案：<b>${FLUE_TYPES[p.flueType].name}</b> · ${KANG_TYPES[p.type].name} · ${g.stoveOut ? '室外灶' : '室内灶'} · ${CLIMATES[p.climate].name}<br>
-    烟道 ${g.nCh} 条 × ${(g.chW * 1000).toFixed(0)}mm，炕靠${g.layout.kangWallName}，烟囱在${g.layout.chimneyWallName}一侧<br>
-    <b>${seasonTxt}</b>　${matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '鼠标左键拖动旋转 · 滚轮缩放'}`;
+  const paused = season === 'winter' ? fire && g.smokePauseReason : g.ventPauseReason;
+  const note = $('#canvasNote');
+  note.classList.toggle('paused', !!paused);
+  note.classList.toggle('burning', fire);
+  note.innerHTML = `<b>${seasonTxt}</b>
+    <span>${FLUE_TYPES[p.flueType].short} · ${g.stoveOut ? '室外灶' : '室内灶'} · 炕靠${g.layout.kangWallName} · ${g.nCh} 条烟道</span>
+    <span class="gestures">${matchMedia('(pointer: coarse)').matches ? '单指旋转 · 双指缩放或平移' : '拖动旋转 · 滚轮缩放'}</span>`;
 }
 
 // ================= 右侧面板 =================
@@ -303,15 +320,26 @@ function renderTab() {
   const sc = body.scrollTop;
   const fn = { overview: tabOverview, checks: tabChecks, bom: tabBom, draw: tabDraw, steps: tabSteps, season: tabSeason, local: tabLocal }[state.tab];
   body.innerHTML = fn();
+  if (state.tab === 'overview') {
+    bindTemperatureCharts(body, state.r, state.p);
+    for (const b of $$('[data-jump]', body)) {
+      b.onclick = () => {
+        const tab = $(`#tabs [data-tab="${b.dataset.jump}"]`);
+        tab.click();
+        tab.focus({ preventScroll: true });
+        tab.scrollIntoView({ block: 'nearest' });
+      };
+    }
+    $('#btnCalibrate').addEventListener('click', () => {
+      flushParamChange();
+      openCalibration($('#calibrationDialog'), state, data => {
+        state.calibration = data;
+        refresh(false);
+        toast(data ? '已更新本方案的测温记录' : '已清除本方案的测温记录');
+      }, download);
+    });
+  }
   body.scrollTop = sc;
-  if (state.tab === 'overview') $('#btnCalibrate').addEventListener('click', () => {
-    flushParamChange();
-    openCalibration($('#calibrationDialog'), state, data => {
-      state.calibration = data;
-      refresh(false);
-      toast(data ? '已更新本方案的测温记录' : '已清除本方案的测温记录');
-    }, download);
-  });
   if (state.tab === 'draw') bindDrawEvents();
   if (state.tab === 'bom') {
     $('#editQuotes').addEventListener('click', openQuotes);
@@ -328,6 +356,8 @@ function tabOverview() {
   const { p, g, r } = state;
   const s = r.sim;
   const ab = r.absorb;
+  const warnings = r.checks.filter(c => c.level === 'warn').length;
+  const site = r.checks.filter(c => c.level === 'site').length;
   const stack = [
     ['锅具做饭', ab.ratioPot, '#8b5a2b'],
     [g.stoveOut ? '灶体散热（留在室外）' : '灶体向室内', ab.ratioStove, g.stoveOut ? '#7a8b99' : '#c0843c'],
@@ -336,28 +366,32 @@ function tabOverview() {
   ];
   return `
   ${g.smokePauseReason ? `<div class="safety"><b>${g.smokePauseReason}</b><p>请先复核尺寸。温度和燃料估算未计入该问题。</p></div>` : ''}
-  <div class="card">
-    <h3>核心结果 <span class="tag">${FLUE_TYPES[p.flueType].short} · ${KANG_TYPES[p.type].name} · ${g.stoveOut ? '室外灶' : '室内灶'}</span></h3>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px">
-      <div><div class="sub">炕面平均温度</div><div class="big">${r1(s.statK.avg)}<small> ℃</small></div>
-        <div class="sub">${r1(s.statK.min)}~${r1(s.statK.max)}℃ · 目标 ${p.surfT}℃</div></div>
-      <div><div class="sub">室内平均温度</div><div class="big">${r1(s.statR.avg)}<small> ℃</small></div>
-        <div class="sub">${r1(s.statR.min)}~${r1(s.statR.max)}℃ · 达标 ${r1(s.comfortHours)}h/天</div></div>
+  <div class="card key-results">
+    <h3>模拟结果 <span class="tag">${CLIMATES[p.climate].name} · ${KANG_TYPES[p.type].name} · ${g.stoveOut ? '室外灶' : '室内灶'}</span></h3>
+    <div class="metrics">
+      <div>炕面平均温度<div class="big">${r1(s.statK.avg).toFixed(1)}<small> ℃</small></div>
+        <div class="sub">${r1(s.statK.min)}–${r1(s.statK.max)}℃ · 目标 ${p.surfT}℃</div></div>
+      <div>室内平均温度<div class="big">${r1(s.statR.avg).toFixed(1)}<small> ℃</small></div>
+        <div class="sub">${r1(s.statR.min)}–${r1(s.statR.max)}℃ · 达标 ${r1(s.comfortHours)}h</div></div>
     </div>
+    <div class="result-links">
+      <button data-jump="bom">${totalLabel(r.cost)} <b>${quoteMoney(r.cost.total)}</b></button>
+      <button data-jump="checks" class="${warnings ? 'needs-review' : ''}">${warnings ? warnings + ' 项需调整' : site + ' 项需现场确认'}</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>24 小时温度曲线 <span class="tag">模拟第 4 天</span></h3>
+    <div class="temp-chart" data-chart="day"></div>
+    <p class="sub">浅橙色为烧火时段。${s.fire.some(n => n > 1) ? '深橙色表示两批燃料的燃烧时段重叠，模拟按批次累加热量。' : ''}曲线为模拟值。</p>
   </div>
 
   <div class="card cal-entry">
     <div><b>实测温度校准${state.calibration ? ' · ' + state.calibration.samples.length + ' 个时刻' : ''}</b><button class="tbtn" id="btnCalibrate" aria-haspopup="dialog">${state.calibration ? '查看与编辑' : '录入测温数据'}</button></div>
-    ${calibrationSummary(state, false) || '<p class="sub">录入同一方案的炕面温度或室温，检验预测误差。每项至少需要 4 个时刻。</p>'}
+    ${calibrationSummary(state, false) || '<p class="sub">每项录入至少 4 个时刻的温度，即可核对预测误差。</p>'}
   </div>
 
   ${forecastCard()}
-
-  <div class="card">
-    <h3>24 小时温度曲线 <span class="tag">模拟第 4 天</span></h3>
-    ${chartSVG(s, p)}
-    <p class="sub">浅橙色为烧火时段。${s.fire.some(n => n > 1) ? '深橙色表示两批燃料的燃烧时段重叠，模拟按批次累加热量。' : ''}曲线为模拟值。</p>
-  </div>
 
   <div class="card">
     <h3>燃料热量去向</h3>
@@ -408,7 +442,7 @@ function forecastCard() {
   return `
   <div class="card">
     <h3>升温与燃料预测 <span class="tag">${fuelName}</span></h3>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:6px">
+    <div class="metrics">
       <div><div class="sub">冷炕烧到目标 ${p.surfT}℃</div>
         <div class="big">${tT ? r1(tT) : '—'}<small> 小时</small></div>
         <div class="sub">${tT ? `连续烧约 ${r1(f.cold.firstKg)} kg` : '36 小时内到不了'} · 头 1 小时 ${signedTemperature(f.cold.rate1h)}</div></div>
@@ -416,7 +450,7 @@ function forecastCard() {
         <div class="big">+${r1(f.burn.riseK)}<small> ℃</small></div>
         <div class="sub">峰值 ${r1(f.burn.peakT)}℃ · ${coolingText(f.burn)}</div></div>
     </div>
-    ${coldChartSVG(f, p)}
+    <div class="temp-chart" data-chart="cold"></div>
     <p class="sub" style="margin-top:4px">上图模拟炕面从 ${r1(f.cold.startT)}℃ 开始连续加热的前 12 小时。达到 25℃ / 30℃ / 35℃ 分别需要 ${reach(25)} / ${reach(30)} / ${reach(35)}。</p>
     <dl class="kv">
       <dt>每次投料</dt><dd>${r1(f.fuel.perBurn)} kg × ${p.burnH} 小时</dd>
@@ -427,75 +461,6 @@ function forecastCard() {
     </dl>
     ${g.stoveOut ? '<p class="sub">室外灶的灶体散热留在室外。可以用“按目标炕温自动配燃料”比较不同方案的模拟结果。</p>' : ''}
   </div>`;
-}
-
-function coldChartSVG(f, p) {
-  const c = f.cold.curve;
-  if (!c || c.length < 2) return '';
-  const W = 400, H = 150, pad = { l: 34, r: 8, t: 10, b: 22 };
-  const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
-  const all = [...c.map((q) => q[1]), ...c.map((q) => q[2]), p.surfT];
-  const lo = Math.floor(Math.min(...all) / 5) * 5 - 2, hi = Math.ceil(Math.max(...all) / 5) * 5 + 2;
-  const tMax = c[c.length - 1][0];
-  const X = (t) => pad.l + t / tMax * iw;
-  const Y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * ih;
-  const path = (i) => c.map((q, k) => `${k ? 'L' : 'M'}${X(q[0]).toFixed(1)},${Y(q[i]).toFixed(1)}`).join('');
-  const stepH = tMax <= 6 ? 1 : 2;
-  const ticks = [];
-  for (let h = 0; h <= tMax + 1e-6; h += stepH) {
-    ticks.push(`<line x1="${X(h).toFixed(1)}" y1="${pad.t}" x2="${X(h).toFixed(1)}" y2="${pad.t + ih}" stroke="#eee" stroke-width="1"/><text x="${X(h).toFixed(1)}" y="${H - 6}" font-size="9.5" fill="#999" text-anchor="middle">${h}h</text>`);
-  }
-  const yv = [];
-  for (let v = lo; v <= hi; v += Math.max(5, Math.round((hi - lo) / 5 / 5) * 5)) {
-    yv.push(`<line x1="${pad.l}" y1="${Y(v).toFixed(1)}" x2="${W - pad.r}" y2="${Y(v).toFixed(1)}" stroke="#f1ece2" stroke-width="1"/><text x="${pad.l - 4}" y="${(Y(v) + 3).toFixed(1)}" font-size="9.5" fill="#999" text-anchor="end">${v}</text>`);
-  }
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;margin-top:8px">
-    ${ticks.join('')}${yv.join('')}
-    <line x1="${pad.l}" y1="${Y(p.surfT).toFixed(1)}" x2="${W - pad.r}" y2="${Y(p.surfT).toFixed(1)}" stroke="#c2410c" stroke-width="1" stroke-dasharray="4 3"/>
-    <text x="${W - pad.r - 2}" y="${(Y(p.surfT) - 3).toFixed(1)}" font-size="9.5" fill="#c2410c" text-anchor="end">目标 ${p.surfT}℃</text>
-    <path d="${path(2)}" fill="none" stroke="#1a6fb4" stroke-width="2"/>
-    <path d="${path(1)}" fill="none" stroke="#c2410c" stroke-width="2.4"/>
-    <text x="${pad.l + 4}" y="${pad.t + 10}" font-size="10" fill="#c2410c" font-weight="600">— 炕面</text>
-    <text x="${pad.l + 52}" y="${pad.t + 10}" font-size="10" fill="#1a6fb4" font-weight="600">— 室温</text>
-  </svg>`;
-}
-
-function chartSVG(s, p) {
-  const W = 400, H = 190, pad = { l: 34, r: 8, t: 10, b: 24 };
-  const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
-  // 燃烧区间从每分钟初开始，温度数组记录每分钟末，补入第 4 天零点。
-  const tk = [s.startTk, ...s.Tk], tr = [s.startTr, ...s.Tr];
-  const all = [...tk, ...tr, p.surfT, 12];
-  const lo = Math.floor(Math.min(...all) / 5) * 5 - 2, hi = Math.ceil(Math.max(...all) / 5) * 5 + 2;
-  const X = (t) => pad.l + t / 24 * iw;
-  const Y = (v) => pad.t + (1 - (v - lo) / (hi - lo)) * ih;
-  const path = (arr) => arr.map((v, i) => `${i ? 'L' : 'M'}${X(i / 60).toFixed(1)},${Y(v).toFixed(1)}`).join('');
-  let fire = '';
-  let start = 0;
-  for (let i = 1; i <= s.fire.length; i++) {
-    const load = s.fire[start];
-    if (s.fire[i] === load) continue;
-    if (load) {
-      const x = X(s.t[start]), end = X(s.t[i] ?? 24);
-      fire += `<rect x="${x.toFixed(1)}" y="${pad.t}" width="${(end - x).toFixed(1)}" height="${ih}" fill="${load > 1 ? '#f6c88f' : '#fdecd9'}"/>`;
-    }
-    start = i;
-  }
-  const ticks = [];
-  for (let h = 0; h <= 24; h += 6) ticks.push(`<line x1="${X(h)}" y1="${pad.t}" x2="${X(h)}" y2="${pad.t + ih}" stroke="#eee" stroke-width="1"/><text x="${X(h)}" y="${H - 8}" font-size="9.5" fill="#999" text-anchor="middle">${h}:00</text>`);
-  const yv = [];
-  for (let v = lo; v <= hi; v += Math.max(5, Math.round((hi - lo) / 5 / 5) * 5)) yv.push(`<line x1="${pad.l}" y1="${Y(v)}" x2="${W - pad.r}" y2="${Y(v)}" stroke="#f1ece2" stroke-width="1"/><text x="${pad.l - 4}" y="${Y(v) + 3}" font-size="9.5" fill="#999" text-anchor="end">${v}</text>`);
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">
-    ${fire}${ticks.join('')}${yv.join('')}
-    <line x1="${pad.l}" y1="${Y(p.surfT)}" x2="${W - pad.r}" y2="${Y(p.surfT)}" stroke="#c2410c" stroke-width="1" stroke-dasharray="4 3"/>
-    <text x="${W - pad.r - 2}" y="${Y(p.surfT) - 3}" font-size="9.5" fill="#c2410c" text-anchor="end">目标炕温 ${p.surfT}℃</text>
-    <line x1="${pad.l}" y1="${Y(12)}" x2="${W - pad.r}" y2="${Y(12)}" stroke="#1a6fb4" stroke-width="1" stroke-dasharray="4 3"/>
-    <text x="${pad.l + 2}" y="${Y(12) - 3}" font-size="9.5" fill="#1a6fb4">12℃ 舒适下限</text>
-    <path d="${path(tr)}" fill="none" stroke="#1a6fb4" stroke-width="2"/>
-    <path d="${path(tk)}" fill="none" stroke="#c2410c" stroke-width="2.4"/>
-    <text x="${pad.l + 4}" y="${pad.t + 10}" font-size="10" fill="#c2410c" font-weight="600">— 炕面</text>
-    <text x="${pad.l + 52}" y="${pad.t + 10}" font-size="10" fill="#1a6fb4" font-weight="600">— 室温</text>
-  </svg>`;
 }
 
 const CHECK_LABELS = { ok: '自动通过', warn: '需调整', site: '需现场确认', info: '计算参考' };
@@ -511,6 +476,7 @@ const REVIEW_NOTE = '本工具不检测一氧化碳或实际排烟。施工和�
 
 function tabChecks() {
   const { r, g } = state;
+  const checks = ['warn', 'site', 'info', 'ok'].flatMap(level => r.checks.filter(c => c.level === level));
   return `
   <div class="safety">
     <h3>⚠️ 安全须知（先看这一段）</h3>
@@ -525,7 +491,7 @@ function tabChecks() {
   </div>
   <div class="card">
     <h3>设计校验 <span class="tag">${checkSummary(r.checks)}</span></h3>
-    ${r.checks.map((c) => `<div class="check ${c.level}">
+    ${checks.map((c) => `<div class="check ${c.level}">
       <div class="ic" aria-hidden="true">${{ ok: '✔', warn: '⚠', site: '◇', info: 'ⓘ' }[c.level]}</div>
       <div><div class="t">${c.title} · ${CHECK_LABELS[c.level]}</div><div class="v">${c.value}</div><div class="r">${c.req}</div></div>
       <div class="n">${c.note}</div>
@@ -911,11 +877,24 @@ function buildLayerChips() {
       syncChips();
       updateCanvasNote();
     });
-    el.appendChild(chip);
+    el.insertBefore(chip, $('#showLayers'));
   }
+  $('#btnLayers').onclick = () => {
+    const panel = $('#layerPanel');
+    panel.hidden = !panel.hidden;
+    $('#btnLayers').setAttribute('aria-expanded', !panel.hidden);
+    if (!panel.hidden) panel.scrollIntoView({ block: 'nearest' });
+  };
+  $('#showLayers').onclick = () => {
+    scene3d.hiddenLayers.clear();
+    scene3d.applyState();
+    syncChips();
+    updateCanvasNote();
+  };
 }
 
 function syncChips() {
+  let visible = 0, total = 0;
   for (const chip of $$('#layerChips .chip')) {
     const key = chip.dataset.layer;
     const on = scene3d.getLayerVisible(key);
@@ -923,7 +902,13 @@ function syncChips() {
     chip.disabled = !scene3d.layerAvailable(key);
     chip.className = 'chip ' + (on ? 'on' : 'off');
     chip.setAttribute('aria-pressed', on);
+    if (!chip.hidden && !chip.disabled) {
+      total++;
+      if (on) visible++;
+    }
   }
+  $('#layerCount').textContent = visible + '/' + total;
+  $('#showLayers').disabled = visible === total;
 }
 
 let explodeFrame = 0;
@@ -933,8 +918,9 @@ function syncExplosion() {
   const {explode, labels} = scene3d.state;
   dimensions?.setAvailable(state.step < 0 && !state.build.on && explode === 0);
   const percent = Math.round(explode * 100);
-  $('#explode').value = percent;
+  syncRange($('#explode'), percent);
   $('#explodeOut').textContent = percent + '%';
+  $('#btnExplodeAnim').textContent = explode > 0.5 ? '合拢' : '演示';
   const forced = explode > 0.12;
   const button = $('#btnLabels');
   button.classList.toggle('on', labels || forced);
@@ -967,16 +953,53 @@ function syncSceneControls() {
   updateCanvasNote();
 }
 
+function markView(name) {
+  for (const b of $$('[data-view]')) {
+    const selected = b.dataset.view === name;
+    b.classList.toggle('active', selected);
+    b.setAttribute('aria-pressed', selected);
+  }
+}
+
 function selectView(name, instant = false) {
   scene3d.setView(name, instant);
-  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === name);
+  markView(name);
 }
 
 function applyCut() {
   const axis = $('#cutAxis').value;
   const size = axis === 'x' ? state.p.roomL : state.p.roomW;
-  scene3d.setClip($('#cutOn').checked, axis, $('#cutPos').valueAsNumber / 100 * size);
-  dimensions?.clearPoints();
+  const slider = $('#cutPos');
+  syncRange(slider, slider.value);
+  $('#cutOut').textContent = slider.value + '%';
+  const enabled = $('#cutOn').checked;
+  if (enabled || scene3d.clip.on) dimensions?.clearPoints();
+  scene3d.setClip(enabled, axis, slider.valueAsNumber / 100 * size);
+}
+
+function bindExpandedView() {
+  // 仅放大工作区，继续使用原画布、测距工具和尺寸编辑对话框。
+  const button = $('#btnExpandView');
+  let scrollY = 0;
+  function toggle() {
+    const expanded = document.body.classList.toggle('expanded-view');
+    button.setAttribute('aria-pressed', expanded);
+    button.title = expanded ? '还原视图（Esc）' : '放大视图';
+    button.setAttribute('aria-label', button.title);
+    if (expanded) {
+      window.scrollTo(0, 0);
+      $('.stage').scrollTop = 0;
+    } else window.scrollTo(0, scrollY);
+    button.focus({ preventScroll: true });
+  }
+  button.onclick = () => {
+    if (!document.body.classList.contains('expanded-view')) scrollY = window.scrollY;
+    toggle();
+  };
+  window.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || $('dialog[open]') || !document.body.classList.contains('expanded-view')) return;
+    toggle();
+  });
 }
 
 function bindToolbar() {
@@ -984,6 +1007,9 @@ function bindToolbar() {
   $('#stepNext').addEventListener('click', () => gotoStep(state.step === STEPS.length - 1 ? -1 : state.step + 1));
   $('#stepExit').addEventListener('click', () => gotoStep(-1));
   if (!scene3d) return;
+  bindExpandedView();
+  markView('iso');
+  scene3d.controls.addEventListener('start', () => markView(null));
   dimensions = initDimensions(scene3d, state, (key, value) => {
     if (key === 'kangL') state.p.autoKang = false;
     setP(key, value);
@@ -1090,7 +1116,7 @@ function focusTeachingStep(s) {
   const view = lessonView(s);
   scene3d.setState({ season, fire: season === 'winter' && s.id !== 'sleep', heat: season === 'winter' && scene3d.state.heat });
   scene3d.focusStep({ ...s, view, highlight: highlightedLayers(s) });
-  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === view.cam);
+  markView(view.cam);
 }
 
 function highlightedLayers(s) {
@@ -1138,7 +1164,7 @@ function startBuild() {
   $('#stepBar').hidden = true;
   $('#buildBar').hidden = false;
   $('#btnBuild').classList.add('on');
-  $('#btnBuild').textContent = '🧱 搭建中…';
+  $('#btnBuild span').textContent = '搭建中…';
   state.tab = 'steps';
   for (const t of $$('#tabs button')) t.classList.toggle('active', t.dataset.tab === 'steps');
   buildTrack();
@@ -1154,7 +1180,7 @@ function exitBuild() {
   state.build.playing = false;
   $('#buildBar').hidden = true;
   $('#btnBuild').classList.remove('on');
-  $('#btnBuild').textContent = '🧱 从零开始搭建';
+  $('#btnBuild span').textContent = '从零开始搭建';
   scene3d.setBuildMode(false);
   endLesson();
   renderTab();
@@ -1221,7 +1247,7 @@ function gotoBuildStep(i, instant = false) {
   if (view.pos) scene3d.focusLocal(view.pos, view.tgt);
   else scene3d.setView(view.cam || 'iso');
   scene3d.highlight = new Set(highlightedLayers(s));
-  for (const b of $$('[data-view]')) b.classList.toggle('active', b.dataset.view === view.cam);
+  markView(view.cam);
 
   $('#bbNo').textContent = `第 ${i + 1}/${STEPS.length} 步`;
   $('#bbTitle').textContent = `${s.title} · ${s.dur}`;
@@ -1544,13 +1570,20 @@ function init() {
     const open = $('#paramsPane').classList.toggle('params-open');
     e.currentTarget.textContent = open ? '收起参数' : '展开参数';
     e.currentTarget.setAttribute('aria-expanded', open);
+    // 从靠后的参数组收起时，页面高度锐减，浏览器会把视口留在结果页末尾。
+    if (!open) $('#paramsPane').scrollIntoView({ block: 'nearest' });
   });
-  $('#btnLayout').addEventListener('click', () => {
+  function revealGroup(group) {
     if (matchMedia('(max-width: 1040px)').matches && !$('#paramsPane').classList.contains('params-open')) $('#paramsToggle').click();
-    const control = $('[data-key=kangWall] select');
-    control.closest('details').open = true;
-    control.scrollIntoView({ block: 'center' });
-    control.focus({ preventScroll: true });
+    group.open = true;
+    group.scrollIntoView({ block: 'start' });
+    $('summary', group).focus({ preventScroll: true });
+  }
+  $('#btnLayout').addEventListener('click', () => revealGroup($('[data-key=kangWall]').closest('details')));
+  $('#paramJump').addEventListener('change', e => {
+    if (!e.target.value) return;
+    revealGroup($('#formRoot').children[e.target.value]);
+    e.target.value = '';
   });
 
   for (const t of $$('#tabs button')) {

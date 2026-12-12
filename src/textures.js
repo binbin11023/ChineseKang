@@ -203,20 +203,56 @@ export function wallTexture() {
   return tex(c);
 }
 
-export function fabricTexture(base) {
-  const W = 128, H = 128;
+export function fabricTexture(base, quilt = false) {
+  const W = 256, H = 256;
   const c = canvas(W, H);
   const ctx = c.getContext('2d');
   const r = rnd(129);
   ctx.fillStyle = base;
   ctx.fillRect(0, 0, W, H);
-  for (let i = 0; i < 128; i += 4) {
+  for (let i = 0; i < W; i += 4) {
     ctx.fillStyle = `rgba(255,255,255,${0.03 + r() * 0.05})`;
     ctx.fillRect(0, i, W, 1);
     ctx.fillStyle = `rgba(0,0,0,${0.03 + r() * 0.05})`;
     ctx.fillRect(i, 0, 1, H);
   }
+  if (quilt) {
+    // 菱形绗缝和两道织边。贴图按整床被面展开，不随炕体大小重复。
+    ctx.strokeStyle = 'rgba(100,27,12,.28)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = -W; i <= W; i += 64) {
+      ctx.moveTo(i, 0); ctx.lineTo(W + i, H);
+      ctx.moveTo(i, H); ctx.lineTo(W + i, 0);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = '#e79865';
+    ctx.strokeRect(14, 14, W - 28, H - 28);
+    ctx.strokeRect(19, 19, W - 38, H - 38);
+  }
   return tex(c);
+}
+
+// 渐变背景和地坪下的柔影只生成一次，也随三维截图导出。
+export function backdrop(top, bottom) {
+  const c = canvas(2, 256);
+  const ctx = c.getContext('2d');
+  const gradient = ctx.createLinearGradient(0, 0, 0, c.height);
+  gradient.addColorStop(0, top);
+  gradient.addColorStop(1, bottom);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, c.width, c.height);
+  return tex(c, false);
+}
+
+export function floorShadow() {
+  const c = canvas(256, 256);
+  const ctx = c.getContext('2d');
+  ctx.shadowBlur = 17;
+  ctx.shadowColor = '#283341';
+  ctx.fillStyle = '#283341';
+  ctx.fillRect(32, 32, 192, 192);
+  return tex(c, false);
 }
 
 // 柔光圆点：火焰 / 烟粒子

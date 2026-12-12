@@ -33,6 +33,14 @@ test('缺测、重复、无效日期、异常温度和不明确的列均会报�
   assert.throws(() => createCalibration(DEFAULTS, Array(2881)), /2880/);
 });
 
+test('粘贴和文件载入遇到空行仍按原始行号提示错误', () => {
+  const prefix = '\uFEFF\r\n时刻,炕面,室温\r\n06:00,30,20\r\n  \r\n';
+  assert.throws(() => parseMeasurements(prefix + '07:00,32,无'), /第 5 行室温读数无效/);
+  assert.throws(() => parseMeasurements(prefix + '07:00,32'), /第 5 行列数不符/);
+  assert.throws(() => parseMeasurements(prefix + '06:00,,15'), /第 5 行时刻重复/);
+  assert.throws(() => parseMeasurements('\n\n25:01,12'), /第 3 行时刻无效/);
+});
+
 test('无数据不显示预测修正，样本少时可保存、仅显示实测和原始预测', () => {
   assert.equal(calibrationSummary(sampleState()), '');
   assert.equal(normalizeCalibration(null), null);
@@ -73,6 +81,16 @@ test('测温空表不预填读数，测温 CSV 往返保留空列和零值', () 
   assert.match(blank, /06:00,,\r\n/);
   const readings = parseMeasurements('06:00,,0\n09:00,31,\n12:00,29.5,12');
   assert.deepEqual(parseMeasurements(measurementCSV(readings)), readings);
+});
+
+test('接近零的读数导出为科学计数法后可再次载入，非法和超范围指数仍拒绝', () => {
+  const samples = parseMeasurements('06:00,0.0000001,-0.00000005');
+  const file = measurementCSV(samples);
+  assert.match(file, /1e-7,-5e-8/);
+  assert.deepEqual(parseMeasurements(file), samples);
+  for (const value of ['5e', 'e2', '2e3', '-11e1', '1e999']) {
+    assert.throws(() => parseMeasurements(`06:00,${value}`), /读数无效/);
+  }
 });
 
 test('两项温度按各自有效时刻独立拟合，跨午夜按同一日模型读取', () => {

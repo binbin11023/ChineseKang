@@ -17,9 +17,39 @@ try {
   await page.setViewport({width: 1366, height: 768});
   await page.goto(url + '#p=' + encodeURIComponent(JSON.stringify({ roomL: 4.6, roomW: 4, autoKang: true })));
   await ready();
+  const fits = () => page.evaluate(() => ['.toolbar', '.stage', '.topbar'].every(selector => {
+    const el = document.querySelector(selector);
+    return el.scrollWidth <= el.clientWidth;
+  }));
+  assert.ok(await fits(), '窄桌面应能完整显示工具栏');
+  await page.select('#paramJump', '1');
+  assert.ok(await page.$eval('[data-key=kangWall]', el => el.closest('details').open &&
+    el.getBoundingClientRect().top >= document.querySelector('.pane-head').getBoundingClientRect().bottom));
+  await click('[data-jump=bom]');
+  assert.ok(await page.$('#estimateTotal'));
+  await click('[data-tab=overview]');
+  await click('[data-jump=checks]');
+  assert.equal(await page.$eval('.check', el => el.classList.contains('ok')), false);
+  await click('[data-tab=overview]');
+  await click('#btnLayers');
+  await click('[data-layer=room]');
+  assert.ok(await page.evaluate(() => !__kang.scene3d.floorShadow.visible && !__kang.scene3d.groups.room.visible));
+  await click('#showLayers');
+  assert.ok(await page.evaluate(() => __kang.scene3d.floorShadow.visible && __kang.scene3d.groups.room.visible));
+  await click('#btnLayers');
+  await click('#btnExpandView');
+  await page.waitForFunction(() => document.querySelector('#canvas3d').clientWidth === innerWidth);
   await click('#btnMeasure');
   await click('[data-dimension=kangL]');
   assert.match(await text('#dimHelp'), /自动适配/);
+  await page.keyboard.press('Escape');
+  assert.ok(await page.evaluate(() => document.body.classList.contains('expanded-view') &&
+    !document.querySelector('#dimensionDialog').open));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.querySelector('#canvas3d').clientWidth < innerWidth &&
+    !document.querySelector('#dimensions').hidden);
+  await click('[data-dimension=kangL]');
+  console.log('通过：参数定位、概览跳转、恢复图层、放大视图与尺寸弹窗分级退出');
   await input('#dimValue', '2.321');
   await click('#dimensionDialog [type=submit]');
   assert.ok(await page.evaluate(() => document.querySelector('#dimensionDialog').open && __kang.state.p.autoKang));
@@ -106,12 +136,33 @@ try {
   await click('#projectList li:last-child input[type=checkbox]');
   assert.match(await text('#projectComparison'), /甲 <A>/);
   assert.ok((await text('#projectComparison [data-metric=total]')).includes(initial.cost.toFixed(2)));
+  await click('#projectDifferences');
+  assert.ok(await page.$('#projectComparison [data-metric=kang]'));
+  assert.equal(await page.$('#projectComparison [data-metric=climate]'), null);
   await click('#projectList li:last-child [data-action=open]');
   await click('#projectConfirm');
   assert.deepEqual(await page.evaluate(() => __kang.state.p), initial.p);
   assert.match(await text('#tabBody .cal-summary'), /修正 \+1\.5/);
   await page.setViewport({ width: 360, height: 800, hasTouch: true, isMobile: true });
   await ready();
+  assert.ok(await fits(), '手机应能完整显示工具栏');
+  await page.select('#paramJump', '6');
+  await page.tap('#paramsToggle');
+  assert.ok(await page.evaluate(() => {
+    const rect = document.querySelector('#canvas3d').getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight;
+  }), '从靠后的参数组收起时应回到模型');
+  await page.tap('#btnLabels');
+  await page.waitForFunction(() => document.querySelectorAll('#labels3d path').length > 5);
+  assert.ok(await page.evaluate(() => {
+    const canvas = document.querySelector('#canvas3d').getBoundingClientRect();
+    const labels = [...document.querySelectorAll('.lbl')].filter(el => el.checkVisibility({ visibilityProperty: true }))
+      .map(el => el.getBoundingClientRect());
+    return labels.length > 5 && labels.every((a, i) => a.left >= canvas.left && a.right <= canvas.right &&
+      a.top >= canvas.top && a.bottom <= canvas.bottom && labels.slice(i + 1).every(b =>
+        a.left >= b.right || a.right <= b.left || a.top >= b.bottom || a.bottom <= b.top));
+  }), '手机窄屏标注在画布内且无相互遮挡');
+  await page.tap('#btnLabels');
   await page.tap('#btnMeasure');
   await page.tap('[data-measure=room]');
   await page.tap('[data-dimension=roomW]');

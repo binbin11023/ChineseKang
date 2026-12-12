@@ -26,14 +26,14 @@ function timeOf(value, row) {
   return `${year}-${pad(month)}-${pad(day)} ${clock}`;
 }
 
-function cleanSamples(samples, text = false, firstRow = 1) {
+function cleanSamples(samples, text = false) {
   if (!Array.isArray(samples) || !samples.length || samples.length > MAX_ROWS) {
     throw new Error(`请提供 1 至 ${MAX_ROWS} 行实测记录`);
   }
   const seen = new Set();
   let dated;
   const records = Array.from(samples, (sample, i) => {
-    const row = i + firstRow;
+    const row = text && sample?.line || i + 1;
     if (!isObject(sample)) throw new Error(`第 ${row} 行记录无效`);
     const time = timeOf(sample.time, row);
     dated ??= time.length > 5;
@@ -45,9 +45,10 @@ function cleanSamples(samples, text = false, firstRow = 1) {
       let value = sample[key];
       if (value == null || (text && value === '')) value = null;
       else {
-        if (text && /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value)) value = Number(value);
+        // 很小的读数经 JS 写入 CSV 时会自动使用科学计数法。
+        if (text && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value)) value = Number(value);
         if (!Number.isFinite(value) || value < -100 || value > 200) {
-          throw new Error(`第 ${row} 行${name}温度无效，请填 −100 至 200 之间的摄氏温度数值`);
+          throw new Error(`第 ${row} 行${name}读数无效，请填 −100 至 200 之间的摄氏温度数值`);
         }
       }
       record[key] = value;
@@ -66,10 +67,15 @@ const headers = {
 
 export function parseMeasurements(text) {
   if (typeof text !== 'string' || text.length > MAX_BYTES) throw new Error('实测文本过长或格式无效');
-  const rows = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/).filter(line => line.trim())
-    .map(line => line.split(/[,，;\t；]/).map(cell => cell.trim().replace(/^"(.*)"$/, '$1').trim()));
+  // 保留文件中的行号，跳过空行时不能把后续报错行号提前。
+  const rows = [];
+  for (const [i, line] of text.split(/\r\n?|\n/).entries()) {
+    if (!line.trim()) continue;
+    const cells = line.split(/[,，;\t；]/).map(cell => cell.trim().replace(/^"(.*)"$/, '$1').trim());
+    rows.push({ line: i + 1, cells });
+  }
   if (!rows.length) throw new Error('请填写实测记录');
-  const fields = rows[0].map(cell => {
+  const fields = rows[0].cells.map(cell => {
     const label = cell.replace(/\s|[()（）]|℃|°C/gi, '');
     return Object.keys(headers).find(k => headers[k].test(label));
   });
@@ -81,13 +87,14 @@ export function parseMeasurements(text) {
     rows.shift();
   }
   const keys = hasHeader ? fields : ['time', 'surface', 'room'];
-  const firstRow = hasHeader ? 2 : 1;
-  return cleanSamples(rows.map((cells, i) => {
+  return cleanSamples(rows.map(({ line, cells }) => {
     if (cells.length < 2 || cells.length > keys.length || (hasHeader && cells.length !== keys.length)) {
-      throw new Error(`第 ${i + firstRow} 行列数不符，请用逗号或制表符分隔，缺测项留空`);
+      throw new Error(`第 ${line} 行列数不符，请用逗号或制表符分隔，缺测项留空`);
     }
-    return Object.fromEntries(cells.map((val, j) => [keys[j], val]));
-  }), true, firstRow);
+    const sample = { line };
+    cells.forEach((val, j) => { sample[keys[j]] = val; });
+    return sample;
+  }), true);
 }
 
 // 仅报价和选购项变化时保留原关联。用与设计导入一致的校验和步长，避免存档精度差异。
@@ -271,6 +278,7 @@ export function openCalibration(dialog, state, onSave, download) {
   const form = el('calEntry');
   const fields = ['calTime', 'calSurface', 'calRoom'].map(el);
   data.value = toText(previous?.samples ?? []);
+  let pendingFile = null;
 
   function fail(message) {
     status.textContent = message;
@@ -279,7 +287,7 @@ export function openCalibration(dialog, state, onSave, download) {
     output.replaceChildren();
   }
 
-  function update() {
+  function update(render = true) {
     const empty = !data.value.trim();
     save.textContent = empty && previous ? '保存并清除记录' : '保存实测';
     status.classList.remove('cal-warning');
@@ -299,6 +307,7 @@ export function openCalibration(dialog, state, onSave, download) {
         status.textContent = '请核实方案与记录的关联后再保存。';
         return;
       }
+      if (!render) return calibration;
       const result = analyzeCalibration({ ...state, calibration });
       status.textContent = `共 ${samples.length} 个时刻 · 炕面 ${result.surface.count} 条 · 室温 ${result.room.count} 条`;
       output.innerHTML = preview(result);
@@ -317,6 +326,7 @@ export function openCalibration(dialog, state, onSave, download) {
 
   form.onsubmit = event => {
     event.preventDefault();
+    pendingFile = null;
     try {
       const [time, surface, room] = fields.map(input => input.value.trim());
       const added = cleanSamples([{ time, surface, room }], true);
@@ -330,6 +340,7 @@ export function openCalibration(dialog, state, onSave, download) {
     }
   };
   function refresh() {
+    pendingFile = null;
     if (fields.some(input => input.value.trim())) {
       fail('请先添加单条记录，或清空上方输入后再保存。');
     } else update();
@@ -338,7 +349,7 @@ export function openCalibration(dialog, state, onSave, download) {
   el('calClear').onclick = () => {
     data.value = '';
     form.reset();
-    update();
+    refresh();
   };
   el('calLoad').onclick = () => file.click();
   el('calTemplate').onclick = () => download('测温记录模板.csv', measurementCSV(), 'text/csv;charset=utf-8');
@@ -346,22 +357,29 @@ export function openCalibration(dialog, state, onSave, download) {
     const selected = file.files[0];
     if (!selected) return;
     file.value = '';
-    if (selected.size > MAX_BYTES) return fail('文件过大，请选择 256 KB 以内的实测文件');
-    const initial = data.value;
+    pendingFile = selected;
+    // 读取期间新选文件、录入单条、编辑或清空草稿时，忽略旧请求的成功和失败结果。
+    const active = () => pendingFile === selected && dialog.open && data.isConnected;
     save.disabled = true;
+    status.classList.remove('cal-warning');
+    status.textContent = '正在读取测温记录…';
     try {
-      const samples = parseMeasurements(await selected.text());
-      if (!dialog.open || !data.isConnected || data.value !== initial) return;
-      data.value = toText(samples);
+      if (selected.size > MAX_BYTES) throw new Error('文件过大，请选择 256 KB 以内的实测文件');
+      const text = await selected.text();
+      if (!active()) return;
+      data.value = toText(parseMeasurements(text));
       form.reset();
-      update();
+      refresh();
     } catch (error) {
-      fail(error.message);
+      if (!active()) return;
+      refresh();
+      status.classList.add('cal-warning');
+      status.textContent = `未载入文件，原草稿已保留。${error.message}`;
     }
   };
   el('calCancel').onclick = () => dialog.close();
   save.onclick = () => {
-    const result = update();
+    const result = update(false);
     if (result === undefined || save.disabled) return;
     onSave(result);
     dialog.close();

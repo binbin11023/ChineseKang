@@ -10,7 +10,11 @@
 <body>
 <header class="topbar">
   <div class="brand">
-    <span class="logo">🔥</span>
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+      <rect width="64" height="64" rx="15" fill="#b84317"/>
+      <path d="M32 9c8 10 15 16 15 26a15 15 0 1 1-30 0c0-6 4-11 7-16 1 5 4 7 6 7 0-6 1-11 2-17" fill="#ffb347"/>
+      <path d="M32 28c5 6 8 9 8 14a8 8 0 0 1-16 0c0-5 4-9 8-14" fill="#fff3d6"/>
+    </svg>
     <div>
       <h1>火炕设计器</h1>
       <p>方案仅供参考，施工前请专业人员现场复核。</p>
@@ -31,12 +35,12 @@
         <option value="dongbei">东北房 4.2×3.9m · 花洞式厚保温</option>
       </select>
     </label>
-    <button id="btnProjects" aria-haspopup="dialog" title="保存、管理和对比我的方案">保存与对比</button>
+    <button id="btnProjects" class="primary" aria-haspopup="dialog" title="保存、管理和对比我的方案">保存与对比</button>
     <button id="btnReset" class="ghost">恢复默认</button>
     <button id="btnImport" class="ghost">导入设计</button>
     <button id="btnExport" class="ghost">导出设计</button>
-    <button id="btnBuild" class="build">🧱 从零开始搭建</button>
-    <button id="btnPrint" class="primary">打印施工说明书</button>
+    <button id="btnBuild" class="build"><span>从零开始搭建</span></button>
+    <button id="btnPrint">打印施工说明书</button>
   </div>
 </header>
 <div id="storageWarning" role="alert" hidden>浏览器无法保存当前方案。离开页面前请导出设计 JSON，方便下次导入。</div>
@@ -45,8 +49,8 @@
   <!-- ============ 左侧：参数 ============ -->
   <aside class="side left" id="paramsPane">
     <div class="pane-head">
-      <h2>参数</h2>
-      <span class="hint">实时更新</span>
+      <h2>设计参数</h2>
+      <select id="paramJump" aria-label="跳转到参数组"><option value="">定位参数</option></select>
       <button id="btnLayout" class="tbtn">户型与门窗</button>
       <button id="paramsToggle" class="ghost" aria-controls="formRoot geomWarn" aria-expanded="false">展开参数</button>
     </div>
@@ -55,10 +59,9 @@
   </aside>
 
   <!-- ============ 中间：三维 ============ -->
-  <section class="stage">
+  <section class="stage" aria-label="设计视图">
     <div class="toolbar">
-      <div class="tgroup">
-        <span class="tlabel">视角</span>
+      <div class="tgroup views" role="group" aria-label="视角">
         <button data-view="iso" class="tbtn active">整体</button>
         <button data-view="top" class="tbtn">俯视</button>
         <button data-view="front" class="tbtn">正视</button>
@@ -67,43 +70,54 @@
         <button data-view="inside" class="tbtn">内部</button>
         <button data-view="chimney" class="tbtn">烟囱</button>
       </div>
-      <div class="tgroup">
-        <span class="tlabel">展开</span>
-        <input type="range" id="explode" aria-label="展开程度" min="0" max="100" value="0">
-        <output id="explodeOut">0%</output>
-        <button id="btnExplodeAnim" class="tbtn">▶ 演示</button>
+      <div class="tgroup model-tools">
+        <button id="btnLayers" class="tbtn" aria-expanded="false" aria-controls="layerPanel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+          图层<span id="layerCount"></span>
+        </button>
+        <button id="btnMeasure" class="tbtn" aria-controls="dimensions" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 15 13-13 7 7-13 13zM6 11l3 3m0-6 2 2m1-5 3 3"/></svg>
+          尺寸与测距
+        </button>
+        <button id="btnExpandView" class="tbtn" aria-pressed="false" aria-label="放大视图" title="放大视图">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/><path d="M9 3v6H3m18 0h-6V3M3 15h6v6m6 0v-6h6"/></svg>
+        </button>
       </div>
-      <div class="tgroup">
-        <span class="tlabel">剖切</span>
-        <select id="cutAxis" aria-label="剖切方向">
-          <option value="z">前后剖（Z）</option>
-          <option value="x">左右剖（X）</option>
-        </select>
-        <input type="range" id="cutPos" aria-label="剖切位置" min="0" max="100" value="50">
-        <label class="chk"><input type="checkbox" id="cutOn"> 启用</label>
+      <div class="tgroup effects" role="group" aria-label="三维效果">
+        <button id="btnFire" class="tbtn on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2c0 5-3 6-2 10-2-1-3-2-3-4-2 2-4 4-4 7a8 8 0 1 0 16 0c0-5-3-8-7-13Z"/></svg>点火</button>
+        <button id="btnHeat" class="tbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 13V5a3 3 0 0 1 6 0v8a5 5 0 1 1-6 0ZM12 10v7"/><circle cx="12" cy="17" r="1"/></svg>热成像</button>
+        <button id="btnHeatPlay" class="tbtn" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/></svg>温度演示</button>
+        <button id="btnXray" class="tbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12Q12-4 22 12 12 28 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>透视</button>
+        <button id="btnLabels" class="tbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h9l10 10-9 9L3 12Z"/><circle cx="8" cy="8" r="1.5"/></svg>标注</button>
+        <button id="btnNight" class="tbtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9 9 0 0 1 10 3a9.1 9.1 0 1 0 11 11Z"/></svg>夜间</button>
       </div>
-      <div class="tgroup">
-        <span class="tlabel">效果</span>
-        <button id="btnFire" class="tbtn on">🔥 点火</button>
-        <button id="btnHeat" class="tbtn">🌡 热成像</button>
-        <button id="btnHeatPlay" class="tbtn" disabled>▶ 温度演示</button>
-        <button id="btnXray" class="tbtn">👁 透视</button>
-        <button id="btnLabels" class="tbtn">🏷 标注</button>
-        <button id="btnNight" class="tbtn">🌙 夜间</button>
+      <div class="tgroup" id="seasonSel" role="group" aria-label="季节">
+        <button data-season="winter" class="tbtn active">冬</button>
+        <button data-season="spring" class="tbtn">春</button>
+        <button data-season="summer" class="tbtn">夏</button>
+        <button data-season="autumn" class="tbtn">秋</button>
       </div>
-      <div class="tgroup">
-        <span class="tlabel">季节</span>
-        <div id="seasonSel">
-          <button data-season="winter" class="tbtn active">❄️ 冬</button>
-          <button data-season="spring" class="tbtn">🌱 春</button>
-          <button data-season="summer" class="tbtn">☀️ 夏</button>
-          <button data-season="autumn" class="tbtn">🍂 秋</button>
+      <div class="section-tools">
+        <div class="tgroup">
+          <label for="explode">展开</label>
+          <input type="range" id="explode" aria-label="展开程度" min="0" max="100" value="0">
+          <output id="explodeOut">0%</output>
+          <button id="btnExplodeAnim" class="tbtn">演示</button>
         </div>
-        <button id="btnMeasure" class="tbtn" aria-controls="dimensions" aria-pressed="false">尺寸与测距</button>
+        <div class="tgroup">
+          <label class="chk"><input type="checkbox" id="cutOn"> 剖切</label>
+          <select id="cutAxis" aria-label="剖切方向">
+            <option value="z">前后剖（Z）</option>
+            <option value="x">左右剖（X）</option>
+          </select>
+          <input type="range" id="cutPos" aria-label="剖切位置" min="0" max="100" value="50">
+          <output id="cutOut">50%</output>
+        </div>
       </div>
-      <div class="tgroup">
-        <span class="tlabel">图层</span>
-        <div id="layerChips" class="chips"></div>
+      <div id="layerPanel" hidden>
+        <div id="layerChips" class="chips" role="group" aria-label="显示图层">
+          <button id="showLayers" class="tbtn">全部显示</button>
+        </div>
       </div>
     </div>
 
@@ -123,7 +137,6 @@
         </div>
         <span>沿烟道的局部温差为示意。</span>
       </div>
-      <div class="canvas-note" id="canvasNote"></div>
       <div id="dimensions" hidden>
         <div class="dim-tools" role="group" aria-label="尺寸与测距">
           <button class="tbtn" data-measure="kang">炕体</button>
@@ -139,6 +152,7 @@
       </div>
     </div>
 
+    <div class="canvas-note" id="canvasNote"></div>
     <div class="stepbar" id="stepBar" hidden>
       <button id="stepPrev" class="ghost">← 上一步</button>
       <div class="stepinfo"><b id="stepNo"></b><span id="stepTitle"></span></div>
