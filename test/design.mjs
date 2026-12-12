@@ -4,6 +4,7 @@ import { Box3, Ray, Vector3 } from 'three';
 import { DEFAULTS, derive } from '../src/geom.js';
 import { compute, matchFuel } from '../src/calc.js';
 import { planSVG, sectionASVG, sectionBSVG, axonSVG } from '../src/draw.js';
+import { sizeRegressionCases } from './sizes.mjs';
 
 function design(overrides = {}) {
   const p = { ...DEFAULTS, ...overrides };
@@ -137,18 +138,6 @@ for (const [flueType, name] of [['huidong', '回洞式'], ['zhidong', '直洞式
       }
     }
   });
-}
-
-function* sizeRegressionCases() {
-  for (const flueType of ['huidong', 'zhidong', 'huadong']) {
-    for (const kangL of [1.4, 1.5, 1.6, 2.2, 2.4, 3, 4.2]) {
-      for (const kangW of [1.2, 1.6, 1.8, 2, 2.6]) {
-        for (const wallT of [0.12, 0.16, 0.24, 0.29, 0.36, 0.37]) {
-          yield { flueType, kangL, kangW, wallT };
-        }
-      }
-    }
-  }
 }
 
 function roomObstacles(p, g) {
