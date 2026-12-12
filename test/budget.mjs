@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULTS, derive } from '../src/geom.js';
-import { compute, BUDGET_GROUPS } from '../src/calc.js';
+import { compute, reprice, BUDGET_GROUPS } from '../src/calc.js';
 import { axonSVG, planSVG, sectionASVG, sectionBSVG } from '../src/draw.js';
 
 for (const type of ['luodi', 'jiakong']) {
@@ -58,4 +58,45 @@ test('旧设计沿用内置单价，架空底板支持按原料联动或单独�
   delete p.prices.baseConcrete;
   assert.equal(price(), 192);
   assert.ok(compute(p, g).bom.filter(i => i.opt).every(i => i.included));
+});
+
+test('修改报价、选购项或炕面板做法时，复用热工结果并与整套重算一致', () => {
+  const p = { ...structuredClone(DEFAULTS), climate: 'jianghuai', burns: 1, feedKg: 11.5, type: 'jiakong' };
+  const g = derive(p);
+  let result = compute(p, g);
+  function update() {
+    const previous = result, snapshot = structuredClone(previous);
+    result = reprice(p, g, previous);
+    assert.notEqual(result, previous);
+    assert.deepEqual(previous, snapshot, '不修改旧报价或模拟结果');
+    assert.deepEqual(result, compute(p, derive(p)));
+    for (const key of ['heat', 'flue', 'absorb', 'warm', 'draft', 'sim', 'checks']) {
+      assert.equal(result[key], previous[key], key);
+    }
+    for (const key of ['cold', 'burn', 'room']) assert.equal(result.forecast[key], previous.forecast[key], key);
+  }
+
+  Object.assign(p.prices, { cement: 0, fuelPrice: 0, stoveDoor: 0, transport: 123.45 });
+  update();
+  assert.equal(result.econ.seasonFuelCost, 0);
+  assert.equal(result.forecast.fuel.costSeason, 0);
+
+  p.prices.fuelPrice = 0.51;
+  update();
+  assert.equal(result.forecast.fuel.costSeason, 557.18, '半分进位');
+
+  p.optionalItems.bedding = false;
+  update();
+  assert.equal(result.bom.find(i => i.key === 'bedding').included, false);
+
+  for (const slabType of ['precast', 'cast']) {
+    p.slabType = slabType;
+    update();
+    assert.equal(result.bom.some(i => i.key === 'precast'), slabType === 'precast');
+    assert.equal(result.bom.some(i => i.key === 'steel'), slabType === 'cast');
+  }
+
+  delete p.prices.fuelPrice;
+  update();
+  assert.equal(result.econ.fuelPrice, 0.5, '清除自定义单价后使用木柴参考价');
 });

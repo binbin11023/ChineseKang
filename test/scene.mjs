@@ -1,11 +1,99 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
+import { Group, MeshBasicMaterial, PerspectiveCamera, Vector3 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { DEFAULTS, derive, ROOM_WALL_T } from '../src/geom.js';
 import { toRoom } from '../src/layout.js';
 import { axonSVG, planSVG, sectionASVG, sectionBSVG } from '../src/draw.js';
 import { KangScene, placeLabels } from '../src/scene.js';
+import { createFrameLoop } from '../src/scene/frame-loop.js';
+import { GeometryPool } from '../src/scene/geometry.js';
+import { advanceParticles, buildParticles } from '../src/scene/particles.js';
+import { advanceCamera, cameraTransition } from '../src/scene/camera.js';
+
+test('同帧输入只重绘一次，动画持续到结束，移出视口暂停并可重新唤醒', () => {
+  const queue = [];
+  let draws = 0;
+  const loop = createFrameLoop(() => {
+    draws++;
+    loop.request(); // 渲染内的 controls.change
+    return draws < 3;
+  }, callback => queue.push(callback));
+  loop.request();
+  loop.request();
+  assert.equal(queue.length, 1);
+  queue.shift()();
+  assert.equal(queue.length, 1);
+  loop.setVisible(false);
+  queue.shift()();
+  loop.request();
+  assert.equal(draws, 1);
+  assert.equal(queue.length, 0);
+  loop.setVisible(true);
+  queue.shift()();
+  queue.shift()();
+  assert.equal(draws, 3);
+  assert.equal(queue.length, 0);
+  loop.request();
+  queue.shift()();
+  assert.equal(draws, 4);
+});
+
+test('切换相反视角时镜头沿圆弧移动，转向时可以从当前画面接续', () => {
+  const pos = new Vector3(-6, 1, 0), target = new Vector3(0, 1, 0);
+  let motion = cameraTransition(pos, target, { p: new Vector3(6, 1, 0), t: target.clone() }, 100);
+  assert.ok(advanceCamera(motion, pos, target, 240));
+  assert.ok(Math.abs(pos.distanceTo(target) - 6) < 1e-8 && Math.abs(pos.z) > 5);
+  const before = pos.clone();
+  const to = { p: new Vector3(-1, 4, -3), t: new Vector3(2, 1, 1) };
+  motion = cameraTransition(pos, target, to, 240);
+  advanceCamera(motion, pos, target, 240);
+  assert.ok(pos.distanceTo(before) < 1e-8);
+  assert.equal(advanceCamera(motion, pos, target, 950), false);
+  assert.ok(pos.distanceTo(to.p) < 1e-8 && target.equals(to.t));
+});
+
+test('几何缓存跨重建复用相同尺寸，铰链偏移独立，过期顶点缓冲仅释放一次', () => {
+  const pool = new GeometryPool();
+  const plain = pool.box(1, 2, 3, 1, 1);
+  const hinged = pool.box(1, 2, 3, 1, 1, true);
+  const sheet = pool.rounded(2, 0.07, 1.5, 2, 0.026);
+  assert.notEqual(plain, hinged);
+  assert.equal(hinged.attributes.position.getX(0) - plain.attributes.position.getX(0), 0.5);
+  let disposed = 0;
+  plain.addEventListener('dispose', () => disposed++);
+  pool.finishBuild();
+  assert.equal(pool.box(1, 2, 3, 1, 1), plain);
+  assert.equal(pool.box(1, 2, 3, 1, 1), plain);
+  assert.equal(pool.rounded(2, 0.07, 1.5, 2, 0.026), sheet);
+  pool.finishBuild();
+  assert.equal(disposed, 0);
+  pool.box(1, 2, 4, 1, 1);
+  pool.finishBuild();
+  pool.finishBuild();
+  assert.equal(disposed, 1);
+});
+
+test('烟气粒子复用渲染对象，重算路线后到达新筒口，停用时释放', () => {
+  const flow = new Group(), vent = new Group();
+  const build = g => buildParticles(g, new Vector3(), new Vector3(), flow, vent, { glow: null, smoke: null });
+  const first = build(derive(DEFAULTS));
+  const g = derive({ ...DEFAULTS, chimH: 6 });
+  const next = build(g);
+  assert.equal(first.flowPts[0].sp, next.flowPts[0].sp);
+  assert.equal(first.ventPts[0].sp, next.ventPts[0].sp);
+  let disposed = 0;
+  for (const points of [next.flowPts, next.ventPts]) {
+    const p = points[0];
+    p.sp.material.addEventListener('dispose', () => disposed++);
+    p.off = p.len - 0.001;
+    advanceParticles(points, 0.05);
+    assert.deepEqual(p.sp.position.toArray(), g.chimOutlet);
+  }
+  build({ smokeRoutes: [], ventFlow: [] });
+  assert.equal(disposed, 2);
+  assert.equal(flow.children.length + vent.children.length, 0);
+});
 
 test('桌面和手机全景视角均能完整显示墙顶、地坪、炕体、灶台与烟囱帽', () => {
   // 直接投影三维几何顶点，无需 WebGL 上下文。

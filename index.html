@@ -179,7 +179,7 @@
 
   <!-- ============ 右侧：结果 ============ -->
   <aside class="side right">
-    <nav class="tabs" id="tabs">
+    <nav class="tabs" id="tabs" role="tablist" aria-label="设计结果">
       <button data-tab="overview" class="active">概览</button>
       <button data-tab="checks">校验<span id="warnCount" hidden></span></button>
       <button data-tab="bom">造价</button>
@@ -188,7 +188,7 @@
       <button data-tab="season">四季</button>
       <button data-tab="local">气候须知</button>
     </nav>
-    <div class="tabbody" id="tabBody"></div>
+    <div class="tabbody" id="tabBody" role="tabpanel" tabindex="0"></div>
   </aside>
 </main>
 

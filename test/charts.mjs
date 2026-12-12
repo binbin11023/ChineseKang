@@ -32,5 +32,36 @@ export async function checkTemperatureCharts(page) {
   await check(cold, '0 小时 50 分', curve[5].slice(1));
   await page.keyboard.press('End');
   await check(cold, '12 小时 00 分', curve.at(-1).slice(1));
-  console.log('通过：温度读数、零点与日末、按键步长和横轴文字完整显示');
+  const moves = await page.$eval(day, async el => {
+    const { left, right } = el.getBoundingClientRect();
+    const pointer = (type, clientX, pointerType = 'mouse') =>
+      el.dispatchEvent(new PointerEvent(type, { clientX, pointerType, isPrimary: true }));
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const minutes = () => Number(el.getAttribute('aria-valuenow'));
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'End' }));
+    let writes = 0;
+    const observer = new MutationObserver(records => { writes += records.length; });
+    observer.observe(el, { attributeFilter: ['aria-valuenow'] });
+    for (let i = 32; i >= 0; i--) pointer('pointermove', left + (right - left) * i / 32);
+    await frame();
+    observer.disconnect();
+    const afterMove = minutes();
+    pointer('pointermove', right);
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    await frame();
+    const afterKey = minutes();
+    pointer('pointerdown', left, 'touch');
+    pointer('pointermove', right, 'touch');
+    pointer('pointercancel', right, 'touch');
+    await frame();
+    const afterCancel = minutes();
+    pointer('pointerdown', left, 'touch');
+    pointer('pointermove', (left + right) / 2, 'touch');
+    pointer('pointerup', right, 'touch');
+    const onRelease = minutes();
+    await frame();
+    return { writes, afterMove, afterKey, afterCancel, onRelease, afterRelease: minutes() };
+  });
+  assert.deepEqual(moves, { writes: 1, afterMove: 0, afterKey: 1, afterCancel: 1, onRelease: 1440, afterRelease: 1440 });
+  console.log('通过：温度读数、按键步长、横轴文字、连续移动合帧和触屏操作');
 }

@@ -15,7 +15,7 @@ function burnBands(fire, x, height) {
   return bands;
 }
 
-function drawChart(el, surface, room, target, fire) {
+function drawChart(el, surface, room, target, fire, minutes) {
   const daily = !!fire, step = daily ? 1 : 10, last = surface.length - 1;
   const height = daily ? 142 : 116, bottom = TOP + height;
   const temperatures = [...surface, ...room, target];
@@ -66,54 +66,89 @@ function drawChart(el, surface, room, target, fire) {
   const labels = el.querySelectorAll('g text');
   const cursor = el.querySelector('.chart-cursor');
   const dots = cursor.querySelectorAll('circle');
-  let index;
-  function select(i) {
-    i = Math.max(0, Math.min(last, i));
-    if (index === i) return;
-    index = i;
+  bindChartInput(el, last, step, minutes, i => {
     const minutes = i * step, h = Math.floor(minutes / 60), m = String(minutes % 60).padStart(2, '0');
     const time = daily ? `${String(h).padStart(2, '0')}:${m}` : `${h} 小时 ${m} 分`;
     const values = [time, `炕面 ${r1(surface[i])}℃`, `室温 ${r1(room[i])}℃`];
-    labels.forEach((label, j) => { label.textContent = values[j]; });
+    labels.forEach((label, j) => {
+      if (label.textContent !== values[j]) label.textContent = values[j];
+    });
     el.setAttribute('aria-valuenow', minutes);
     el.setAttribute('aria-valuetext', values.join('，'));
     cursor.setAttribute('transform', `translate(${x(i)} 0)`);
     dots[0].setAttribute('cy', y(surface[i]));
     dots[1].setAttribute('cy', y(room[i]));
+  });
+}
+
+function bindChartInput(el, last, step, minutes, render) {
+  let index;
+  function select(i) {
+    i = Math.max(0, Math.min(last, i));
+    if (index === i) return;
+    index = i;
+    render(i);
   }
-  const point = e => {
-    const rect = el.getBoundingClientRect();
-    const px = (e.clientX - rect.left) / rect.width * WIDTH;
+
+  // 连续移动只在绘制前读取一次布局。点击、按键和手指松开立即生效。
+  const svg = el.firstElementChild;
+  let frame = null, latestX;
+  function cancelMove() {
+    if (frame !== null) cancelAnimationFrame(frame);
+    frame = null;
+  }
+  function point(clientX) {
+    if (!svg.isConnected) return;
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const px = (clientX - rect.left) / rect.width * WIDTH;
     select(Math.round((px - LEFT) / (RIGHT - LEFT) * last));
-  };
+  }
   // 触屏点击在松手时取值。纵向滚动经过图表时保留上次读数。
   let touch;
   el.onpointerdown = e => {
+    cancelMove();
     if (e.pointerType === 'touch') touch = e.isPrimary ? e : null;
-    else point(e);
+    else point(e.clientX);
   };
   el.onpointermove = e => {
-    if (e.pointerType !== 'touch' || (touch && Math.abs(e.clientX - touch.clientX) > Math.abs(e.clientY - touch.clientY))) point(e);
+    if (e.pointerType === 'touch' && (!touch || Math.abs(e.clientX - touch.clientX) <= Math.abs(e.clientY - touch.clientY))) return;
+    latestX = e.clientX;
+    frame ??= requestAnimationFrame(() => {
+      frame = null;
+      point(latestX);
+    });
   };
   el.onpointerup = e => {
-    if (touch && e.pointerType === 'touch') point(e);
+    if (touch && e.pointerType === 'touch') {
+      cancelMove();
+      point(e.clientX);
+    }
     touch = null;
   };
-  el.onpointercancel = () => { touch = null; };
+  el.onpointercancel = () => {
+    cancelMove();
+    touch = null;
+  };
   el.onkeydown = e => {
     const next = { ArrowRight: index + 1, ArrowUp: index + 1, ArrowLeft: index - 1, ArrowDown: index - 1,
       PageUp: index + 60 / step, PageDown: index - 60 / step, Home: 0, End: last };
     if (!Object.hasOwn(next, e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     e.stopPropagation();
+    cancelMove();
     select(next[e.key]);
   };
-  select(last / 2);
+  select(minutes == null ? last / 2 : Math.round(minutes / step));
 }
 
-export function bindTemperatureCharts(root, { sim, forecast }, { surfT }) {
+export function bindTemperatureCharts(root, { sim, forecast }, { surfT }, previous) {
+  // 调整参数后仍对照原来的时刻，两张曲线各自保留读数位置。
+  const minutes = selector => previous?.querySelector(selector)?.getAttribute('aria-valuenow');
   const curve = forecast.cold.curve;
-  drawChart(root.querySelector('[data-chart=cold]'), curve.map(v => v[1]), curve.map(v => v[2]), surfT);
+  drawChart(root.querySelector('[data-chart=cold]'), curve.map(v => v[1]), curve.map(v => v[2]),
+    surfT, null, minutes('[data-chart=cold]'));
   // 第 4 天的温度数组按分钟末记录，补入零点后与每分钟初开始的燃烧色带对齐。
-  drawChart(root.querySelector('[data-chart=day]'), [sim.startTk, ...sim.Tk], [sim.startTr, ...sim.Tr], surfT, sim.fire);
+  drawChart(root.querySelector('[data-chart=day]'), [sim.startTk, ...sim.Tk], [sim.startTr, ...sim.Tr],
+    surfT, sim.fire, minutes('[data-chart=day]'));
 }

@@ -59,6 +59,13 @@ export function initDimensions(scene, state, apply) {
   const opener = document.querySelector('#btnMeasure');
   const tags = panel.querySelector('.dim-tags');
   const svg = panel.querySelector('svg');
+  const tools = panel.querySelector('.dim-tools');
+  // 所有尺寸共用两条 SVG 路径。转动镜头只改坐标，端点按需要增减。
+  const stroke = document.createElementNS(svg.namespaceURI, 'path');
+  const leaders = document.createElementNS(svg.namespaceURI, 'path');
+  leaders.setAttribute('stroke-dasharray', '3 3');
+  svg.append(stroke, leaders);
+  const dots = [];
   const status = panel.querySelector('[role=status]');
   const clear = panel.querySelector('#dimClear');
   const editor = document.querySelector('#dimensionDialog');
@@ -82,15 +89,14 @@ export function initDimensions(scene, state, apply) {
       const { x, y, z } = v.clone().applyMatrix4(matrix);
       return z >= -1 && z <= 1 ? [(1 + x) * w / 2, (1 - y) * h / 2] : null;
     }
-    const dot = a => `<circle cx="${a[0]}" cy="${a[1]}" r="3.5"/>`;
-    const line = (a, b) => `<path d="M${a} L${b}"/>`;
-    const html = [], used = [];
+    let segments = '', guides = '';
+    const endpoints = [], used = [];
     if (mode === 'distance') {
       const coords = points.map(project).filter(Boolean);
-      if (coords.length === 2) html.push(line(...coords));
-      html.push(...coords.map(dot));
+      if (coords.length === 2) segments = `M${coords[0]} L${coords[1]}`;
+      endpoints.push(...coords);
     } else {
-      const minY = panel.querySelector('.dim-tools').offsetHeight + 28;
+      const minY = tools.offsetHeight + 28;
       const maxY = h - status.parentElement.offsetHeight - 28;
       for (const { start, end, button } of lines) {
         const a = project(start), b = project(end);
@@ -102,11 +108,25 @@ export function initDimensions(scene, state, apply) {
           .find(y => y >= minY && y <= maxY && !used.some(([u, v]) => Math.abs(x - u) < 116 && Math.abs(y - v) < 34))
           ?? clamp(mid[1], minY, maxY);
         used.push([x, y]);
-        html.push(line(a, b), dot(a), dot(b), `<path stroke-dasharray="3 3" d="M${mid} L${x},${y}"/>`);
+        segments += `M${a} L${b}`;
+        guides += `M${mid} L${x},${y}`;
+        endpoints.push(a, b);
         button.style.transform = `translate(${x}px,${y}px) translate(-50%,-50%)`;
       }
     }
-    svg.innerHTML = html.join('');
+    stroke.setAttribute('d', segments);
+    leaders.setAttribute('d', guides);
+    while (dots.length > endpoints.length) dots.pop().remove();
+    endpoints.forEach(([x, y], i) => {
+      if (!dots[i]) {
+        const dot = document.createElementNS(svg.namespaceURI, 'circle');
+        dot.setAttribute('r', '3.5');
+        svg.append(dot);
+        dots.push(dot);
+      }
+      dots[i].setAttribute('cx', x);
+      dots[i].setAttribute('cy', y);
+    });
   }
 
   function edit({ key, length }) {
@@ -215,6 +235,7 @@ export function initDimensions(scene, state, apply) {
   return {
     rebuild, clearPoints,
     setAvailable(available) {
+      if (opener.disabled === !available && opener.title) return;
       if (!available && !panel.hidden) toggle(false);
       opener.disabled = !available;
       opener.title = available ? '修改模型尺寸或测量任意两点距离' : '请退出搭建或教学并将展开调至 0%';

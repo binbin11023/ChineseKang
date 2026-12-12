@@ -494,6 +494,8 @@ export function resolveStep(s, p) {
   return lb ? { ...base, local: lb } : base;
 }
 
+export const DRY_IDX = STEPS.findIndex(s => s.id === 'dry');
+
 export const PHASES = ['准备', '基础', '主体', '面层', '调试', '收尾', '使用'];
 
 // ================= 从零搭建：每一步"砌"出来的部件 =================
