@@ -207,7 +207,7 @@ export function initDimensions(scene, state, apply) {
 
   // 拖动旋转和双指缩放不能触发取点。
   canvas.addEventListener('pointerdown', e => {
-    down = !panel.hidden && mode === 'distance' && e.isPrimary && e.button === 0 ? e : null;
+    down = !canvas.closest('dialog') && !panel.hidden && mode === 'distance' && e.isPrimary && e.button === 0 ? e : null;
   });
   canvas.addEventListener('pointercancel', () => { down = null; });
   canvas.addEventListener('pointermove', e => {

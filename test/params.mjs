@@ -36,11 +36,11 @@ test('导入时重新计算造价，保留零报价、待报价、自选项和�
 
 test('存档和深链按表单范围与步长恢复，气候默认值和燃料报价随选择更新', () => {
   const p = loadParams({
-    roomL: 3.68, roomH: 1, burns: 10, slope: 0.0073, climate: 'dongbei', outdoorT: -25,
+    roomL: 3.684, roomH: 1, burns: 10, slope: 0.0073, climate: 'dongbei', outdoorT: -25,
     fuel: 'coal', partT: 1, finishT: 1e300, prices: { transport: 1e300, steel: -1 },
     optionalItems: { bedding: 'false' }, unknown: '忽略',
   }, { ...DEFAULTS, prices: { ...DEFAULTS.prices, fuelPrice: 0 } });
-  assert.equal(p.roomL, 3.7);
+  assert.equal(p.roomL, 3.68);
   assert.equal(p.roomH, 2.4);
   assert.equal(p.burns, 4);
   assert.equal(p.slope, 0.007);

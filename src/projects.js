@@ -1,6 +1,9 @@
 import { CLIMATES, FLUE_TYPES, FUELS, derive } from './geom.js';
 import { compute } from './calc.js';
 import { WALL_NAMES } from './layout.js';
+import { stoveDimensions } from './stove.js';
+import { stoveLabel, potLabel } from './appliances.js';
+import { livingLabel } from './living.js';
 
 export const PROJECTS_KEY = 'huokang-projects-v1';
 const nameLimit = 40;
@@ -101,7 +104,11 @@ export function projectMetrics({ params: p }) {
     climate: CLIMATES[p.climate].name, room: `${p.roomL} × ${p.roomW}`,
     kang: `${g.kangL.toFixed(2)} × ${g.kangW.toFixed(2)}`,
     layout: `${g.layout.kangWallName} · ${p.stoveSide === 'right' ? '右端' : '左端'} · 朝${g.layout.facingName}`,
-    design: (g.stoveOut ? '室外灶' : '室内灶') + ' · ' + FLUE_TYPES[p.flueType].short,
+    design: (g.stoveOut ? '室外灶' : '室内灶') + ' · ' + stoveLabel(p) + ' · ' + FLUE_TYPES[p.flueType].short,
+    stove: stoveDimensions(p, g),
+    pot: potLabel(g).replace(/^锅径 /, ''),
+    living: livingLabel(g),
+    position: p.existingStove ? `${g.stoveOut ? '墙外' : p.stoveOffset} / ${p.stoveBack}` : '自动',
     door: opening(g.layout.door, `宽 ${p.doorW}`),
     window: opening(g.layout.window, `${p.windowW} × ${p.windowH}`),
     warnings: r.checks.filter(item => item.level === 'warn').length,
@@ -116,6 +123,8 @@ export function projectMetrics({ params: p }) {
 const metrics = [
   ['climate', '气候区'], ['room', '房间长宽 (m)'], ['kang', '炕面长宽 (m)'],
   ['layout', '炕靠墙 · 灶位与朝向'], ['design', '灶台与烟道'],
+  ['stove', '灶长 × 进深 × 高'], ['pot', '锅口直径'],
+  ['position', '灶侧 / 灶背距墙 (m)'], ['living', '房间实景'],
   ['door', '房门位置与宽 (m)'], ['window', '窗户位置与宽高 (m)'],
   ['warnings', '需调整 (项)', 0], ['surface', '炕面均温 (℃)', 1], ['indoor', '室内均温 (℃)', 1],
   ['fuel', '燃料'], ['perDay', '日投料 (kg)', 1], ['heatDays', '采暖期 (天)', 0],
@@ -173,8 +182,13 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
         <input id="projectName" aria-label="方案名称" maxlength="${nameLimit}" placeholder="输入方案名称" autocomplete="off">
         <button id="projectSave" class="primary">保存当前方案</button>
       </form>
-      <p>方案仅保存在当前浏览器。清除数据或换设备前，请导出 JSON 备份。</p>
+      <p>保存在当前浏览器。清除浏览器数据或换设备前，请先下载备份。</p>
       <p id="projectStatus" role="status"></p>
+      <div class="project-files">
+        <button id="projectImage">下载方案图</button>
+        <button id="projectBackup">下载当前设计备份</button>
+        <button id="projectImport">打开备份文件</button>
+      </div>
       <h4 id="projectCount"></h4>
       <ul id="projectList" aria-labelledby="projectCount"></ul>
       <section id="projectResults" hidden>
@@ -209,7 +223,7 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
       const p = snapshot.params;
       return `<li class="project-item" data-index="${index}">
         <label><input type="checkbox" ${selected.has(name) ? 'checked' : ''}>
-          <span><b>${esc(name)}</b><small>${CLIMATES[p.climate].name} · ${p.roomL} × ${p.roomW} m · ${new Date(updatedAt).toLocaleString('zh-CN')}${snapshot.calibration ? ' · 含实测' : ''}</small></span>
+          <span><b>${esc(name)}</b><small>${stoveLabel(p)} · ${p.roomL} × ${p.roomW} 米 · ${CLIMATES[p.climate].name} · ${new Date(updatedAt).toLocaleString('zh-CN')}${snapshot.calibration ? ' · 含测温' : ''}${Object.keys(snapshot.siteRecords || {}).length ? ' · 含现场记录' : ''}</small></span>
         </label>
         <div class="project-actions">${Object.entries(actions).map(([key, [label]]) =>
           `<button data-action="${key}">${label}</button>`).join('')}</div>
@@ -226,7 +240,13 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
       input.value = '';
       render();
       list.scrollTop = 0;
-      feedback(`已保存“${name}”。`);
+      feedback(`已保存“${name}”。下次从“我的方案”打开。`);
+      if (dialog.classList.contains('saving')) {
+        dialog.classList.add('saved');
+        $('#projectsTitle').textContent = dialog.classList.contains('draft') ? '草稿已保存' : '方案已保存';
+        $('#projectClose').textContent = '完成';
+        $('#projectClose').focus();
+      }
     } catch (error) { feedback(error.message, true); }
   };
   list.onchange = event => {
@@ -278,7 +298,13 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
       } catch (error) { feedback(error.message, true); }
     };
   };
-  return () => {
+  return (saving = false, draft = false) => {
+    dialog.classList.toggle('saving', saving);
+    dialog.classList.toggle('draft', draft);
+    dialog.classList.remove('saved');
+    $('#projectsTitle').textContent = draft ? '给草稿起个名字' : saving ? '给方案起个名字' : '我的方案';
+    $('#projectClose').textContent = saving ? '取消' : '关闭';
+    $('#projectSave').textContent = saving ? '保存' : '保存当前方案';
     input.value = '';
     selected.clear();
     cache.clear();
@@ -288,6 +314,15 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
     try {
       library = projectLibrary(window.localStorage, normalizeSnapshot);
       render();
+      if (saving) {
+        const p = getSnapshot().params;
+        const flag = draft ? '待调整 · ' : '';
+        const base = `${flag}${p.roomL}×${p.roomW} 米 · ${p.existingStove ? '' : '新建'}${stoveLabel(p)} · ${p.stovePos === 'out' ? '室外灶' : '室内灶'}`;
+        const names = new Set(library.items.map(item => item.name));
+        let candidate = base;
+        for (let i = 2; names.has(candidate); i++) candidate = `${base} (${i})`;
+        input.value = candidate;
+      }
     } catch (error) {
       list.replaceChildren();
       $('#projectCount').textContent = '';
@@ -296,6 +331,7 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
     }
     input.disabled = $('#projectSave').disabled = !library;
     dialog.showModal();
+    if (saving && library) { input.focus(); input.select(); }
     $('.project-body').scrollTop = list.scrollTop = 0;
   };
 }

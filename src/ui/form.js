@@ -2,6 +2,7 @@ import { FLUE_TYPES, KANG_TYPES, FUELS, FUEL_PRICES, STOVE_POS, CLIMATES } from 
 import { matchFuel, FEED_KG_RANGE, r1 } from '../calc.js';
 import { SCHEMA, MAX_PRICE, applyClimateDefaults } from '../params.js';
 import { $, syncRange, clearLinkParam, toast } from './dom.js';
+import { otherSetup, stoveSetup, stovePreset } from '../appliances.js';
 
 const NOTES = {
   type: p => KANG_TYPES[p.type].desc,
@@ -22,10 +23,19 @@ export function initForm(state, updates) {
   function syncForm(keys = fields.keys()) {
     for (const key of keys) fields.get(key)(getP(key));
     for (const { row, key, invert } of dependencies) row.hidden = !!getP(key) === invert;
+    root.querySelector('[data-key=potSize]').hidden = state.p.stoveKind === 'heater';
+    root.querySelector('[data-key=stoveHeight]').hidden = !state.p.existingStove && state.p.stoveKind !== 'heater';
+    root.querySelector('[data-key=stoveOffset]').hidden = !state.p.existingStove || state.p.stovePos === 'out';
+    for (const key of ['furnitureSide', 'personSpot', 'showWalk']) {
+      root.querySelector(`[data-key=${key}]`).hidden = state.p.roomScene === 'off';
+    }
     if (feedback.textContent) feedback.textContent = '';
   }
 
   function change(key, value, dragging = false) {
+    if (key === 'existingStove' && value !== state.p.existingStove) {
+      [state.siteRecords, state.otherSiteRecords] = [state.otherSiteRecords, state.siteRecords];
+    }
     if (key.startsWith('prices.')) state.p.prices[key.slice(7)] = value;
     else state.p[key] = value;
     clearLinkParam('p');
@@ -45,9 +55,7 @@ export function initForm(state, updates) {
       state.p.feedKg = def[0]; state.p.burnH = def[1];
       state.p.prices.fuelPrice = FUEL_PRICES[state.p.fuel];
       syncForm([key, 'feedKg', 'burnH', 'prices.fuelPrice']);
-    } else if (!dragging && (NOTES[key] || dependencies.some(dep => dep.key === key))) {
-      syncForm([key]);
-    }
+    } else if (!dragging) syncForm([key]);
     updates.change(key, dragging);
   }
 
@@ -80,15 +88,29 @@ export function initForm(state, updates) {
         <div class="fnote" data-note></div>`;
       const sel = row.querySelector('select');
       const note = row.querySelector('[data-note]');
-      sel.addEventListener('change', () => change(key, sel.value));
+      sel.addEventListener('change', () => {
+        if (key !== 'stoveKind') return change(key, sel.value);
+        for (const [k, v] of Object.entries(stovePreset(state.p, sel.value))) change(k, v);
+      });
       fields.set(key, value => {
         sel.value = value;
         if (NOTES[key]) note.textContent = NOTES[key](state.p);
+        else if (it.note) note.textContent = it.note;
       });
     } else if (it.type === 'check') {
       row.innerHTML = `<label class="fchk"><input type="checkbox"> ${it.label}</label>`;
       const c = row.querySelector('input');
-      c.addEventListener('change', () => change(key, c.checked));
+      c.addEventListener('change', () => {
+        if (key === 'autoKang' && !c.checked) {
+          updates.flush();
+          change('kangL', +state.g.kangL.toFixed(2));
+        }
+        if (key !== 'existingStove') return change(key, c.checked);
+        updates.flush();
+        const setup = otherSetup(state.p, state.g, state.otherStove);
+        state.otherStove = stoveSetup(state.p);
+        for (const [k, v] of Object.entries(setup)) if (state.p[k] !== v) change(k, v);
+      });
       fields.set(key, value => { c.checked = value; });
     } else if (key.startsWith('prices.')) {
       row.innerHTML = `<label class="quote-field"><span>${it.label}（${it.unit}）</span>
@@ -184,5 +206,11 @@ export function initForm(state, updates) {
     if (state.g.layoutWarnings.length) toast(state.g.layoutWarnings[0]);
   }
 
-  return { syncForm, applyDimension };
+  function revealField(key) {
+    const row = $(`[data-key="${key}"]`, root);
+    revealGroup(row.closest('details'));
+    row.scrollIntoView({ block: 'center' });
+    $('input[type=number],select', row)?.focus({ preventScroll: true });
+  }
+  return { syncForm, applyDimension, change, revealField };
 }

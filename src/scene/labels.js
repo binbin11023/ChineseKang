@@ -43,10 +43,10 @@ export function buildLabels(labels, container, p, g) {
   }
 }
 
-export function projectLabels({ el, groups, labels, camera, clipPlanes, labelLines, state }) {
+export function projectLabels({ el, groups, labels, camera, clipPlanes, labelLines, state }, preview = false, inset) {
   const w = el.clientWidth, h = el.clientHeight;
   const legend = el.parentElement.querySelector('.heat-legend');
-  const top = legend.offsetTop + legend.offsetHeight + 6;
+  const top = preview ? 6 : legend.offsetTop + legend.offsetHeight + 6;
   const v = new THREE.Vector3(), items = [];
 
   // 所有尺寸读取先于样式写入，避免逐个标注强制布局。
@@ -65,7 +65,9 @@ export function projectLabels({ el, groups, labels, camera, clipPlanes, labelLin
     label.h = label.el.offsetHeight;
     items.push(label);
   }
-  placeLabels(items, w, top, h - 6);
+  // 简易视图只有三个部件，标签靠近模型，右边留出缩放按钮的位置。
+  const margin = preview ? Math.max(w >= 600 ? 68 : 8, (w - h * 1.24) / 2) : 6;
+  placeLabels(items, w, top, h - 6, inset ?? margin);
   const color = state.night ? '#e6edf5' : '#485766';
   labelLines.setAttribute('stroke', color);
   labelLines.setAttribute('fill', color);
@@ -94,7 +96,7 @@ export function projectLabels({ el, groups, labels, camera, clipPlanes, labelLin
 }
 
 // 按锚点左右分列，以实际高度均分换行后的标注。每列按纵坐标排序，保持引线顺序。
-export function placeLabels(items, width, top, bottom) {
+export function placeLabels(items, width, top, bottom, margin = 6) {
   items.sort((a, b) => a.x - b.x);
   const height = list => list.reduce((sum, item) => sum + item.h, 0);
   const half = height(items) / 2;
@@ -112,7 +114,7 @@ export function placeLabels(items, width, top, bottom) {
     const stacks = [];
     let cursor = top;
     for (const item of column) {
-      item.left = side ? width - item.w - 6 : 6;
+      item.left = side ? width - item.w - margin : margin;
       item.top = cursor;
       let offset = item.y - item.h / 2 - cursor, count = 1;
       while (stacks.length && stacks[stacks.length - 1].offset > offset) {

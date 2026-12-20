@@ -6,9 +6,9 @@
     "build": "node build.mjs",
     "start": "node build.mjs && node serve.mjs",
     "serve": "node serve.mjs",
-    "test": "node --test test/budget.mjs test/design.mjs test/params.mjs test/scene.mjs test/server.mjs test/projects.mjs test/calibration.mjs test/dimensions.mjs test/layout.mjs test/updates.mjs",
+    "test": "node --test test/budget.mjs test/design.mjs test/params.mjs test/scene.mjs test/server.mjs test/projects.mjs test/calibration.mjs test/dimensions.mjs test/layout.mjs test/stove.mjs test/living.mjs test/optimizer.mjs test/inspection.mjs test/updates.mjs",
     "check": "node test/t1.mjs && npm test",
-    "test:ui": "node test/interactions.mjs && node test/workflow.mjs && node test/advanced.mjs && node test/ui.mjs",
+    "test:ui": "node test/quick.mjs && node test/review.mjs && node test/inspect-ui.mjs && node test/entry.mjs && node test/interactions.mjs && node test/workflow.mjs && node test/advanced.mjs && node test/ui.mjs",
     "test:stove": "node test/stove-switch.mjs"
   },
   "keywords": [],

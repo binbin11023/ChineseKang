@@ -3,22 +3,33 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>火炕设计器 · 动态参数化搭建工具</title>
+<title>火炕设计器 · 房间布局与造价预估</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b8542a'/%3E%3Cpath d='M32 10c8 10 14 16 14 25a14 14 0 0 1-28 0c0-6 4-10 7-15 1 4 3 6 5 6 0-6 1-11 2-16z' fill='%23ffb347'/%3E%3Cpath d='M32 28c4 5 7 8 7 13a7 7 0 0 1-14 0c0-4 3-7 7-13z' fill='%23fff3d6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/style.css">
 </head>
-<body>
+<body class="guided">
 <header class="topbar">
   <div class="brand">
     <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
-      <rect width="64" height="64" rx="15" fill="#b84317"/>
-      <path d="M32 9c8 10 15 16 15 26a15 15 0 1 1-30 0c0-6 4-11 7-16 1 5 4 7 6 7 0-6 1-11 2-17" fill="#ffb347"/>
-      <path d="M32 28c5 6 8 9 8 14a8 8 0 0 1-16 0c0-5 4-9 8-14" fill="#fff3d6"/>
+      <defs><linearGradient id="ember" x2=".8" y2="1"><stop stop-color="#fb833c"/><stop offset="1" stop-color="#d94819"/></linearGradient></defs>
+      <rect width="64" height="64" rx="17" fill="url(#ember)"/>
+      <path d="M30 8c12 7 21 18 21 29a19 19 0 0 1-38 0c0-7 3-13 9-18 0 6 2 9 4 10 5-7 6-14 4-21" fill="#fff8e9"/>
+      <path d="M34 31c4 5 8 10 8 15a10 10 0 0 1-20 0c0-6 7-9 12-15" fill="#ffaf54"/>
     </svg>
     <div>
       <h1>火炕设计器</h1>
       <p>方案仅供参考，施工前请专业人员现场复核。</p>
     </div>
+    <button id="btnGuide" class="tbtn">简易模式</button>
+  </div>
+  <nav id="quickSteps" class="quick" aria-label="简易设计步骤">
+    <button data-go="0"><b>1</b>设置房间</button>
+    <button data-go="1"><b>2</b>布置炕和灶</button>
+    <button data-go="2"><b>3</b>查看方案</button>
+  </nav>
+  <div class="quick quick-actions">
+    <button id="quickProjects" data-icon="folder" aria-haspopup="dialog">我的方案</button>
+    <button id="btnFull" data-icon="sliders" title="调整门窗、烟道、用料等全部参数">完整工具</button>
   </div>
   <div class="top-actions">
     <label class="preset-lbl">预设方案
@@ -43,9 +54,102 @@
     <button id="btnPrint">打印施工说明书</button>
   </div>
 </header>
-<div id="storageWarning" role="alert" hidden>浏览器无法保存当前方案。离开页面前请导出设计 JSON，方便下次导入。</div>
+<div id="storageWarning" role="alert" hidden>浏览器无法保存草稿。离开前请下载设计备份，方便下次继续修改。</div>
 
 <main class="layout">
+  <aside class="quick quick-panel" aria-label="简易设计">
+    <div class="quick-content">
+      <section id="quickRoom">
+        <div class="quick-title">
+          <h2 tabindex="-1">你的房间有多大？</h2>
+          <button id="quickIntro" class="text-link" data-icon="help" aria-haspopup="dialog">火炕是什么</button>
+        </div>
+        <p>选示例可带入房间和炕的尺寸，也能自己填。</p>
+        <div id="roomSamples" role="group" aria-label="房间和火炕尺寸示例"></div>
+        <div class="quick-section">
+          <h3 data-icon="ruler">房间尺寸<span class="quick-units" role="group" aria-label="房间尺寸单位"></span><button id="measureHelp" class="text-link" data-icon="help" aria-haspopup="dialog">怎么量</button></h3>
+          <div data-size="roomL"></div>
+          <div data-size="roomW"></div>
+          <div data-size="roomH"></div>
+        </div>
+        <div class="quick-section">
+          <h3 data-icon="map"><label for="quickClimate">所在地区</label></h3>
+          <select id="quickClimate" aria-describedby="climateHint"></select>
+          <p class="quick-tip" id="climateHint"></p>
+        </div>
+      </section>
+      <section id="quickKang" hidden>
+        <div class="quick-title">
+          <h2 tabindex="-1">炕和灶怎么摆？</h2>
+          <button id="editLayout" class="text-link" data-icon="plan" aria-haspopup="dialog">看平面 · 改门窗</button>
+        </div>
+        <p>家里有灶就填实测尺寸。准备新建，先选灶型再看炕能放多大。</p>
+        <div class="stove-entry" role="group" aria-label="选择新建灶台或已有灶台">
+          <button id="editStove" aria-haspopup="dialog">
+            <b data-icon="stove">新建灶台</b><span id="stoveHint"></span><i data-icon="arrow"></i>
+          </button>
+          <button id="useExisting" aria-haspopup="dialog">
+            <b data-icon="ruler">已有灶台</b><span id="existingHint"></span><i data-icon="arrow"></i>
+          </button>
+        </div>
+        <div class="quick-section">
+          <h3 data-icon="wall" id="wallLabel">火炕靠墙</h3>
+          <div class="choices" data-choice="kangWall" role="group" aria-labelledby="wallLabel"></div>
+          <p class="quick-tip" id="wallHint"></p>
+        </div>
+        <div class="quick-section stove-section">
+          <h3 data-icon="stove" id="stoveLabel">灶台位置</h3>
+          <div class="choices" data-choice="stovePos" role="group" aria-labelledby="stoveLabel"></div>
+          <div class="choices" data-choice="stoveSide" role="group" aria-label="灶台靠房间哪一侧"></div>
+        </div>
+        <div class="quick-section">
+          <h3 data-icon="ruler">火炕尺寸<span class="quick-units" role="group" aria-label="火炕尺寸单位"></span><label class="quick-auto"><input type="checkbox" id="quickAuto"> 自动算炕长</label></h3>
+          <div data-size="kangL"></div>
+          <div data-size="kangW"></div>
+          <p class="quick-tip" id="sizeHint"></p>
+        </div>
+        <button class="room-entry" data-living-edit aria-haspopup="dialog" data-icon="room">
+          <b>房间实景</b><span id="livingHint">摆家具，看看能不能走动</span><i data-icon="arrow"></i>
+        </button>
+      </section>
+      <section id="quickResult" hidden>
+        <div class="quick-title">
+          <h2 tabindex="-1">你的火炕方案</h2>
+          <button class="text-link" id="startInspection" data-icon="map" aria-haspopup="dialog">看图核对</button>
+        </div>
+        <button id="quickFollow" aria-haspopup="dialog" hidden></button>
+        <p id="quickSaveHint"></p>
+        <div id="quickAdvice" hidden>
+          <div id="adviceStatus" role="status" aria-atomic="true"></div>
+          <div class="advice-actions">
+            <button id="quickReviewLink" aria-haspopup="dialog"></button>
+            <button id="quickOptimize" hidden></button>
+          </div>
+        </div>
+        <div id="quickSummary"></div>
+        <div class="quick-links">
+          <button id="quickDraw" data-icon="plan" aria-haspopup="dialog">查看图纸</button>
+          <button id="quickExport" data-icon="download" aria-haspopup="dialog">下载方案</button>
+          <button id="quickBuild" data-icon="play">搭建演示</button>
+        </div>
+        <div class="quick-section" id="quickReview">
+          <h3 data-icon="shield">方案检查<button class="text-link" data-detail="checks" aria-haspopup="dialog">查看明细</button></h3>
+          <div id="quickChecks"></div>
+          <p class="quick-tip">模拟无法判断实际排烟和一氧化碳风险，请专业人员到现场检查。</p>
+        </div>
+      </section>
+    </div>
+    <div class="quick-footer">
+      <div id="quickWarning" role="status" hidden>
+        <span></span><button class="text-link" id="fixLayout"></button>
+      </div>
+      <div class="quick-next">
+        <button id="quickBack" hidden>上一步</button>
+        <button id="quickNext" class="primary"></button>
+      </div>
+      <small data-icon="info">方案仅供参考，施工前请专业人员现场复核。</small>
+    </div>
+  </aside>
   <!-- ============ 左侧：参数 ============ -->
   <aside class="side left" id="paramsPane">
     <div class="pane-head">
@@ -60,6 +164,16 @@
 
   <!-- ============ 中间：三维 ============ -->
   <section class="stage" aria-label="设计视图">
+    <div class="quick preview-tools">
+      <div class="preview-views" role="group" aria-label="预览方式">
+        <button data-preview="iso" data-icon="box">立体图</button>
+        <button data-preview="top" data-icon="plan">俯视图</button>
+        <button data-preview="flue" data-icon="wind">看烟道</button>
+        <button id="roomLook" data-icon="room" aria-haspopup="dialog">摆家具</button>
+      </div>
+      <button id="quickLabels" data-icon="tag" aria-pressed="true" aria-label="部件标注"><span>标注</span></button>
+      <button id="quickExpand" data-icon="expand" aria-label="放大视图" title="放大视图"></button>
+    </div>
     <div class="toolbar">
       <div class="tgroup views" role="group" aria-label="视角">
         <button data-view="iso" class="tbtn active">整体</button>
@@ -123,11 +237,19 @@
 
     <div class="canvas-wrap">
       <div id="fallbackView" hidden>
-        <p>当前浏览器无法启用 WebGL 2，已切换到平面图。点击图纸可放大查看。</p>
+        <p class="fallback-notice">当前浏览器无法启用 WebGL 2，已切换到平面图。点击图纸可放大查看。</p>
+        <div class="quick fallback-tools"><span>平面预览 · 点图放大</span><button id="fallbackLiving" data-icon="room" aria-haspopup="dialog">摆家具</button></div>
         <button id="fallbackPlan" aria-label="放大火炕平面图"></button>
       </div>
       <div id="canvas3d"></div>
       <div id="labels3d"></div>
+      <div class="quick" id="partLabels"><svg aria-hidden="true"></svg></div>
+      <div id="checkPins" class="quick pin-layer" hidden><svg aria-hidden="true"></svg></div>
+      <div class="quick preview-zoom">
+        <button id="quickZoomIn" aria-label="放大模型" title="放大模型" data-icon="plus"></button>
+        <button id="quickZoomOut" aria-label="缩小模型" title="缩小模型" data-icon="minus"></button>
+        <button id="quickFit" aria-label="还原视角" title="还原视角" data-icon="reset"></button>
+      </div>
       <div class="heat-legend" id="heatLegend" hidden>
         <em id="heatNow"></em>
         <div class="heat-scale">
@@ -152,6 +274,13 @@
       </div>
     </div>
 
+    <div id="previewHint" role="status" class="quick"></div>
+    <div class="quick quick-stats" aria-label="方案预估">
+      <div data-icon="area"><span>房间面积</span><b id="quickArea"></b></div>
+      <div data-icon="bed"><span>炕面尺寸</span><b id="quickSize"></b></div>
+      <div data-icon="temp"><span>模拟炕面均温</span><b id="quickTemp"></b></div>
+      <div data-icon="wallet"><span id="quickCostTitle"></span><b id="quickCost"></b></div>
+    </div>
     <div class="canvas-note" id="canvasNote"></div>
     <div class="stepbar" id="stepBar" hidden>
       <button id="stepPrev" class="ghost">← 上一步</button>
@@ -173,12 +302,14 @@
         <button id="bbExit" class="ghost">退出搭建</button>
       </div>
       <div class="bb-track" id="bbTrack"></div>
+      <div class="demo-hint">点数字可以跳到任意一步。演示仅供了解结构，施工和调试请交给专业人员。</div>
       <div class="bb-hint">空房间 → 放线 → 防潮 → 保温 → 炕墙 → 火口 → 烟道 → 烟囱 → 灶台 → 炕面板 → 抹面 → 气密 → 烘炕 → 面层 → 使用。空格键暂停 / 继续，← → 切换步骤。</div>
     </div>
   </section>
 
   <!-- ============ 右侧：结果 ============ -->
   <aside class="side right">
+    <button id="quickReturn" class="ghost" hidden>← 返回简易设计</button>
     <nav class="tabs" id="tabs" role="tablist" aria-label="设计结果">
       <button data-tab="overview" class="active">概览</button>
       <button data-tab="checks">校验<span id="warnCount" hidden></span></button>
@@ -194,6 +325,170 @@
 
 <div id="printable" aria-hidden="true"></div>
 
+<dialog id="introDlg" class="simple-dlg" aria-labelledby="introTitle">
+  <h3 id="introTitle">火炕是怎样暖起来的？</h3>
+  <p>火炕是一张能存住热量的床。灶里的热烟从炕面下方流过，把热量留在炕里。</p>
+  <div id="heatPath"></div>
+  <ol>
+    <li><b>灶台生火</b>，燃料燃烧产生热烟。</li>
+    <li><b>炕面变暖</b>，热烟经过炕下的通道，这些通道叫烟道。炕体吸热后慢慢放热。</li>
+    <li><b>烟囱排烟</b>，烟气沿烟囱排到室外。</li>
+  </ol>
+  <div class="dlg-foot"><button id="introFlow">在模型里看烟道</button><button id="introClose" class="primary">继续设计</button></div>
+</dialog>
+<dialog id="livingDlg" aria-labelledby="livingTitle">
+  <header>
+    <div><h3 id="livingTitle">房间实景</h3><span id="livingIntro">点家具可放入或移走，应用后看立体效果。</span></div>
+    <button id="livingClose" data-icon="close" aria-label="关闭并放弃修改"></button>
+  </header>
+  <div class="living-body">
+    <div class="living-preview">
+      <div id="livingPlan"></div>
+      <div id="livingMeasures"></div>
+    </div>
+    <div class="living-fields">
+      <h4>想放哪些家具？</h4>
+      <div class="living-choices" id="livingItems" role="group" aria-label="选择家具">
+        <button data-item="storage" data-icon="cupboard"><b>衣柜</b><small>84 × 52 厘米</small></button>
+        <button data-item="desk" data-icon="desk"><b>桌凳</b><small>94 × 68 厘米</small></button>
+      </div>
+      <h4>家具尽量靠哪边？</h4>
+      <div class="living-choices" data-room-field="furnitureSide"></div>
+      <h4>让人站在哪里？</h4>
+      <div class="living-choices" data-room-field="personSpot"></div>
+      <label class="stove-auto"><input id="livingPath" type="checkbox">显示从门口出发的路线</label>
+      <div id="livingStatus" role="status"></div>
+      <small>人物约高 1.7 米，按 50 厘米占宽试走。家具仅作参照，不计入预算。</small>
+    </div>
+  </div>
+  <footer>
+    <button id="livingOff" class="text-link">关闭实景</button>
+    <div><button id="livingCancel">取消</button><button id="livingApply" class="primary">应用并看实景</button></div>
+  </footer>
+</dialog>
+<dialog id="stoveDlg" aria-labelledby="stoveTitle">
+  <header>
+    <div><h3 id="stoveTitle">新建灶台</h3><button id="stoveLocation" aria-expanded="false" aria-controls="stovePlacement"></button></div>
+    <div id="stoveOrigin" role="group" aria-label="灶台来源">
+      <button value="new">做新灶</button><button value="existing">已有灶台</button>
+    </div>
+    <button id="stoveClose" data-icon="close" aria-label="关闭并放弃本次修改"></button>
+  </header>
+  <div id="stovePlacement" hidden>
+    <label>炕靠哪面墙<select id="stoveWall"></select></label>
+    <label>灶放在哪<select id="stovePlace"><option value="in">室内</option><option value="out">墙外</option></select></label>
+    <label>灶在哪一侧<select id="stoveEnd"></select></label>
+  </div>
+  <div class="stove-body">
+    <div class="stove-preview">
+      <div class="stove-views" role="group" aria-label="查看灶台">
+        <button data-stove-view="detail">看灶台</button>
+        <button data-stove-view="plan">看位置</button>
+        <span>尺寸单位 · 厘米</span>
+      </div>
+      <div id="stovePicture"></div>
+      <div id="stoveCaption"></div>
+      <div class="stove-span">
+        <div><b id="spanTitle"></b><span id="spanFree"></span></div>
+        <div id="spanTrack" aria-hidden="true"></div>
+        <div id="spanParts"></div>
+      </div>
+    </div>
+    <div class="stove-fields">
+      <div id="stoveKinds" role="group" aria-label="选择灶型"></div>
+      <div id="kindTip"></div>
+      <div id="stoveExamples" role="group" aria-label="灶台尺寸示例，单位厘米"></div>
+      <div id="stoveSizes"></div>
+      <label class="stove-pot" for="stovePot"><span>锅口直径</span><select id="stovePot"></select></label>
+      <h4>从哪边添柴？<small>选择灶口朝向</small></h4>
+      <div id="stoveFacing" role="group" aria-label="灶口朝向">
+        <button value="front"></button><button value="side"></button>
+      </div>
+      <div class="stove-length">
+        <label class="stove-auto"><input type="checkbox" id="stoveAuto"><span>自动算炕长</span></label>
+        <label class="stove-manual">炕长<input id="stoveKangL" type="number" inputmode="decimal" aria-label="炕长（厘米）">厘米</label>
+      </div>
+      <div id="stoveNotice" role="status"></div>
+    </div>
+  </div>
+  <div class="stove-feedback" hidden>
+    <div id="stoveMatch" role="status"></div>
+    <div id="stoveAdjust"></div>
+  </div>
+  <footer>
+    <div class="stove-result"><div id="stoveChange" aria-live="polite"></div><button id="stoveUndo" hidden>撤销调整</button></div>
+    <div><button id="stoveCancel">取消</button><button id="stoveApply" class="primary">应用到方案</button></div>
+  </footer>
+</dialog>
+<dialog id="layoutDlg" class="simple-dlg" aria-labelledby="layoutTitle">
+  <h3 id="layoutTitle">门和窗在哪面墙？</h3>
+  <p>从上往下看，上方是后墙。选“自动安排”时，门窗会随火炕的位置调整。</p>
+  <div id="layoutPlan"></div>
+  <div class="opening-fields">
+    <label>房门<select id="quickDoor"></select></label>
+    <label>窗户<select id="quickWindow"></select></label>
+  </div>
+  <div id="layoutStatus" role="status"></div>
+  <div class="dlg-foot"><button id="moreLayout">应用并调尺寸</button><button id="cancelLayout">取消</button><button class="primary" id="applyLayout">应用</button></div>
+</dialog>
+<dialog id="inspectDlg" aria-labelledby="inspectTitle">
+  <header>
+    <div><b id="inspectTitle">看图核对</b><span id="inspectSource"></span></div>
+    <button id="inspectClose" data-icon="close" aria-label="关闭看图核对"></button>
+  </header>
+  <div class="inspect-main">
+    <div class="inspect-model">
+      <div class="inspect-tools">
+        <span id="inspectModelTitle">三维定位</span>
+        <button id="inspectWide">看全屋</button>
+        <button id="inspectReset" data-icon="reset">重新定位</button>
+      </div>
+      <div id="inspectViewport">
+        <div id="inspectPlan"></div>
+        <div id="inspectPins" class="pin-layer"><svg aria-hidden="true"></svg></div>
+      </div>
+      <small id="inspectGesture">拖动旋转 · 滚轮或双指缩放</small>
+    </div>
+    <div class="inspect-guide">
+      <div class="inspect-select"><span id="inspectIndex"></span><select id="inspectPicker" aria-label="选择核对项目"></select></div>
+      <div id="inspectDetails" tabindex="0" aria-live="polite"></div>
+      <div class="inspect-actions">
+        <button id="inspectMore" aria-controls="inspectDetails" hidden>往下看核对步骤 ↓</button>
+        <button id="inspectFill" aria-controls="inspectEntry"></button>
+      </div>
+      <form id="inspectEntry" tabindex="-1" hidden novalidate>
+        <div class="inspect-picture" id="entryPicture"></div>
+        <div id="entryBody"></div>
+      </form>
+      <div class="entry-foot"><div class="reading-feedback" id="inspectFeedback" role="status" hidden></div>
+        <button id="entryJump" aria-controls="inspectEntry" hidden>继续填 ↓</button></div>
+    </div>
+  </div>
+  <footer>
+    <button id="inspectDownload" data-icon="download">保存图解</button>
+    <button id="inspectPrev">上一项</button>
+    <button id="inspectNext" class="primary">下一项</button>
+    <button id="inspectCancel">取消填写</button>
+    <button class="primary" id="inspectApply" type="submit" form="inspectEntry">应用并复查</button>
+  </footer>
+</dialog>
+<dialog id="explainDlg" class="simple-dlg" aria-labelledby="explainTitle">
+  <h3 id="explainTitle" tabindex="-1"></h3>
+  <div id="explainBody"></div>
+  <div class="dlg-foot"><button id="moreDetail"></button><button id="closeDetail" class="primary">回到方案</button><button id="applyAdvice" hidden></button></div>
+</dialog>
+<dialog id="measureDlg" aria-labelledby="measureTitle">
+  <form novalidate>
+    <div class="room-heading"><h3 id="measureTitle" tabindex="-1" autofocus>怎么量房间？</h3>
+      <select id="roomUnit" aria-label="图解尺寸单位"><option value="1">米</option><option value="100">厘米</option></select>
+    </div>
+    <p>从墙的内侧量到对面墙的内侧。左右是长，前后是宽，地面到天花板是高。</p>
+    <div id="measureExample"></div>
+    <div class="reading-grid" id="roomReadings"></div>
+    <div class="reading-feedback" id="roomFeedback" role="status"></div>
+    <div class="dlg-foot"><button id="roomCancel" type="button">返回</button><button class="primary" id="roomApply">应用并复查</button></div>
+  </form>
+</dialog>
 <dialog id="projectsDlg"></dialog>
 <dialog id="calibrationDialog" class="calibration-dialog" aria-labelledby="calibrationTitle"></dialog>
 <dialog id="dimensionDialog" aria-labelledby="dimTitle">
@@ -209,8 +504,8 @@
 </dialog>
 <dialog id="importDlg" aria-labelledby="importTitle">
   <form id="importForm">
-    <h3 id="importTitle">导入设计</h3>
-    <p class="dlg-sub">请选择本工具导出的 JSON 文件。载入后将替换参数、报价、选购项、步骤进度和测温记录，图纸和预算会重新计算。文件只在本机读取。</p>
+    <h3 id="importTitle">打开设计备份</h3>
+    <p class="dlg-sub">请选择本工具导出的 JSON 文件。载入后将替换参数、报价、选购项、步骤进度、测温和现场核对记录，图纸和预算会重新计算。文件只在本机读取。</p>
     <input id="importFile" type="file" accept=".json,application/json" aria-label="设计文件" required>
     <p id="importStatus" role="status"></p>
     <div class="dlg-foot">
@@ -221,18 +516,24 @@
 </dialog>
 <dialog id="exportDlg" aria-labelledby="exportTitle">
   <form method="dialog">
-    <h3 id="exportTitle">导出设计</h3>
-    <p class="dlg-sub">设计文件仅供参考。施工前请专业人员现场复核。</p>
+    <h3 id="exportTitle">下载到这台设备</h3>
+    <p class="dlg-sub">选择用途即可下载。施工前请专业人员现场复核。</p>
     <div class="dlg-list">
-      <button value="json" class="dlg-btn"><b>设计参数（JSON）</b><span>包含户型、报价和测温记录，可导入继续编辑</span></button>
-      <button value="csv" class="dlg-btn"><b>材料清单（CSV）</b><span>可用 Excel 打开</span></button>
+      <button value="summary" class="dlg-btn"><b>给家人或师傅看</b><span>一张图片，含布局、尺寸、预算和待确认事项</span></button>
+      <button value="json" class="dlg-btn"><b>留个备份，下次继续改</b><span>保存设计参数、报价、测温和现场核对记录（JSON）。下次在“我的方案”里打开备份</span></button>
+      <button value="csv" class="dlg-btn"><b>拿材料清单去询价</b><span>含用量、单价和待报价项目，可用 Excel 打开（CSV）</span></button>
+    </div>
+    <details id="moreExports">
+      <summary>更多格式与图纸</summary>
+      <div class="dlg-list">
       <button value="measurements" class="dlg-btn" hidden><b>测温记录（CSV）</b><span>仅导出原始测温值，可重新载入校准</span></button>
       <button value="svg-plan" class="dlg-btn"><b>平面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-a" class="dlg-btn"><b>纵剖面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-b" class="dlg-btn"><b>横剖面图（SVG）</b><span>矢量图，可打印</span></button>
       <button value="svg-axon" class="dlg-btn"><b>分层轴测图（SVG）</b><span>炕体构造与面层材料</span></button>
       <button value="png" class="dlg-btn"><b>三维效果图（PNG）</b><span>当前视角截图</span></button>
-    </div>
+      </div>
+    </details>
     <div class="dlg-foot"><button value="cancel" class="ghost">关闭</button></div>
   </form>
 </dialog>
@@ -257,6 +558,7 @@
     </div>
   </div>
   <div id="drawDlgBody" class="drawdlg-body"></div>
+  <div id="drawHelp" hidden></div>
 </dialog>
 
 <div id="toast" class="toast" role="status" hidden></div>

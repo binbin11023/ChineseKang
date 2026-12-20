@@ -125,6 +125,7 @@ async function checkFlue(browser, flueType) {
   page.on('pageerror', e => errors.push(e.message));
   await page.goto(new URL('../index.html', import.meta.url).href);
   await page.waitForFunction(() => window.__kang?.scene3d.renderer.info.render.triangles > 0);
+  await page.click('#btnFull');
   await page.evaluate(() => {
     document.querySelector('#btnXray').click();
     const { renderer } = __kang.scene3d;

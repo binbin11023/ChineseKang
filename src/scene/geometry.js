@@ -15,10 +15,33 @@ export class GeometryPool {
   }
 
   box(...args) { return this._get('box', args, boxUV); }
+  oval() { return this._get('oval', [], () => new THREE.SphereGeometry(1, 16, 12)); }
   wedge(...args) { return this._get('wedge', args, wedgeGeo); }
   rounded(...args) { return this._get('rounded', args, (...dims) => new RoundedBoxGeometry(...dims)); }
   pot(radius) {
-    return this._get('pot', [radius], r => new THREE.SphereGeometry(r, 28, 14, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5));
+    return this._get('pot', [radius], r => new THREE.SphereGeometry(r, 48, 14, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5));
+  }
+  potSeat(radius) {
+    // 补齐四块灶面板之间的方孔四角，锅沿落在圆孔边缘。
+    return this._get('potSeat', [radius], r => {
+      const top = new THREE.Shape();
+      top.moveTo(-r, -r);
+      top.lineTo(-r, r);
+      top.lineTo(r, r);
+      top.lineTo(r, -r);
+      top.closePath();
+      const hole = new THREE.Path();
+      hole.absarc(0, 0, r - .00005, 0, Math.PI * 2, false);
+      top.holes.push(hole);
+      return new THREE.ExtrudeGeometry(top, { depth: .06, bevelEnabled: false, curveSegments: 24 }).rotateX(-Math.PI / 2);
+    });
+  }
+  potRim(radius) {
+    return this._get('potRim', [radius], r => new THREE.TorusGeometry(r, .008, 8, 48).rotateX(-Math.PI / 2));
+  }
+  potHandle() {
+    return this._get('potHandle', [], () => new THREE.TorusGeometry(.032, .006, 8, 18, Math.PI)
+      .rotateZ(-Math.PI / 2).rotateX(Math.PI / 2).rotateZ(.45));
   }
 
   finishBuild() {

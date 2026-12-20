@@ -73,7 +73,7 @@ class Svg {
   }
   render(g) {
     const prefix = 'sheet' + (++sheetSerial) + '-';
-    const warnings = [...g.layoutWarnings, ...g.clearanceWarnings].map((message, i) =>
+    const warnings = [...g.layoutWarnings, ...g.stoveWarnings, ...g.clearanceWarnings].map((message, i) =>
       `<text x="18" y="${this.h + i * 19 + 13}" font-size="12" font-weight="bold" fill="#9b321c">布局需调整 · ${esc(message)}</text>`);
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${this.w} ${this.h + warnings.length * 19}" width="100%" style="background:#fff;font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
 <defs>
@@ -246,9 +246,12 @@ export function planSVG(p, g) {
 
   rect(g.stoveX0, g.stoveZ0, g.stoveX1, g.stoveZ1, '#f0ece4', '#333', 1.4);
   rect(g.fbX0, g.fbZ0, g.fbX1, g.fbZ1, '#fff', '#8a3d1c', 0.8);
-  const [potX, potZ] = point(g.pot.x, g.pot.z);
-  svg.add(`<circle cx="${potX.toFixed(1)}" cy="${potZ.toFixed(1)}" r="${(g.pot.r * s).toFixed(1)}" fill="#2c2c2c" stroke="#111"/>`);
-  svg.text(potX, potZ + 4, '锅', 10, '#fff');
+  if (!g.pots.length) label(g.pot.x, g.pot.z, '取暖炉', '#333', !!f.xz);
+  for (const pot of g.pots) {
+    const [potX, potZ] = point(pot.x, pot.z);
+    svg.add(`<circle cx="${potX.toFixed(1)}" cy="${potZ.toFixed(1)}" r="${(g.pot.r * s).toFixed(1)}" fill="${g.pot.fits ? '#2c2c2c' : '#a33618'}" stroke="#111"/>`);
+    svg.text(potX, potZ + 4, pot.fits ? '锅' : '×', 10, '#fff');
+  }
   label((g.stoveX0 + g.stoveX1) / 2, g.stoveZ1 + 0.22, `灶台 ${p.stoveL}×${p.stoveW}`, '#333', !!f.xz);
   const side = p.stoveFacing === 'side';
   const doorX = side ? g.stoveX0 : g.pot.x, doorZ = side ? g.pot.z : g.stoveZ1;
@@ -385,8 +388,12 @@ export function sectionASVG(p, g) {
   svg.text(X(g.fbX0) + 8, Y(g.grateY + (g.fireboxTop - g.grateY) * 0.36) + 4, '灶膛', 11, '#b8542a', 'start');
   svg.text(X(g.fbX0) + 4, Y(g.grateY) + 15, '炉篦', 10, '#555', 'start');
   svg.text(X((g.fbX0 + g.fbX1) / 2), Y(g.grateY / 2) + 4, '灰坑', 10.5, '#888');
-  svg.add(`<path d="M${X(g.pot.x - g.pot.r).toFixed(1)},${Y(g.stoveH).toFixed(1)} Q${X(g.pot.x).toFixed(1)},${Y(g.stoveH - g.pot.r * 0.9).toFixed(1)} ${X(g.pot.x + g.pot.r).toFixed(1)},${Y(g.stoveH).toFixed(1)}" fill="#2c2c2c" stroke="#111" stroke-width="1.2"/>`);
-  svg.text(X(g.pot.x - g.pot.r) - 4, Y(g.stoveH) - 6, '铁锅', 10.5, '#333', 'end');
+  for (const pot of g.pots) if (pot.fits) {
+    const r = pot.r * s, depth = g.pot.depth * s;
+    svg.add(`<path d="M${X(pot.x) - r},${Y(g.stoveH)} a${r},${depth} 0 0 0 ${2*r},0" fill="#2c2c2c" stroke="#111" stroke-width="1.2"/>`);
+  }
+  const potNote = `铁锅 Φ${g.pot.diameter * 10}${g.pots.length === 2 ? ' × 2' : ''}${g.pot.estimated ? '（暂估）' : ''}`;
+  svg.haloText(X(g.pot.x), Y(g.stoveH) - 7, !g.pots.length ? '独立取暖炉' : g.pot.fits ? potNote : '锅径待调', 10.5, g.pot.fits ? '#333' : '#a33618');
 
   // 炕体
   svg.rect(X(g.kangX0), Y(g.slabBottom), g.kangL * s, (g.slabBottom - g.yWall0) * s, '#fbf3e6', '#333', 1.4);

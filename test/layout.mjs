@@ -5,6 +5,8 @@ import { doorPoint, toLocal, toRoom } from '../src/layout.js';
 import { planSVG, sectionASVG, sectionBSVG, axonSVG } from '../src/draw.js';
 import { importDesign } from '../src/params.js';
 import { compute } from '../src/calc.js';
+import { simplePlan, plainIssue } from '../src/ui/quickPlan.js';
+import { summaryData } from '../src/ui/quickResult.js';
 
 const near = (value, expected) => assert.ok(Math.abs(value - expected) < 1e-8, `${value} ≠ ${expected}`);
 const sides = ['back', 'front', 'left', 'right'];
@@ -62,11 +64,25 @@ test('96 种靠墙、灶台、灶口与烟道组合，非方形房间中正逆�
         assert.match(svg, /data-opening="window"/);
         assert.match(svg, /data-opening="door"/);
         assert.doesNotMatch(svg, /NaN|Infinity|undefined|(?:width|height)="-/);
+        const simple = simplePlan(p, g);
+        assert.ok(simple.includes(`火炕靠${f.kangWallName}，灶在${f.stoveWallName}一侧`));
+        assert.doesNotMatch(simple, /NaN|Infinity|undefined|(?:width|height)="-/);
         count++;
       }
     }
   }
   assert.equal(count, 96);
+});
+
+test('简易方案与下载图片使用相同的询价清单，烟道越界时不展示估算温度', () => {
+  const p = { ...DEFAULTS, roomL: 2.4 };
+  const g = derive(p), r = compute(p, g);
+  const data = summaryData({ p, g, r });
+  assert.deepEqual(data.pending, r.bom.filter(i => i.included && i.price === null).map(i => i.name));
+  assert.ok(g.smokePauseReason);
+  assert.doesNotMatch(data.temperatures, /℃/);
+  assert.ok(data.issues.some(issue => issue.includes('超出') && issue.includes('厘米')));
+  assert.equal(plainIssue('间距 50~100mm，当前 72.5 mm'), '间距 5～10 厘米，当前 7.25 厘米');
 });
 
 test('指定门窗固定在实际墙面，转向和镜像后洞口不被墙板覆盖，门扇向内开', () => {

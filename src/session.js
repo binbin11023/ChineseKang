@@ -2,6 +2,8 @@ import { DEFAULTS, SEASONS } from './geom.js';
 import { loadParams, importDesign } from './params.js';
 import { normalizeCalibration } from './calibration.js';
 import { STEPS } from './steps.js';
+import { stoveSetup } from './appliances.js';
+import { normalizeSiteRecords } from './siteRecords.js';
 
 const STORE_KEY = 'huokang-designer-v1';
 
@@ -10,12 +12,13 @@ function completedSteps(done) {
 }
 
 export function normalizeSnapshot(data) {
-  return { params: importDesign(data), calibration: normalizeCalibration(data.calibration), done: completedSteps(data.done) };
+  return { params: importDesign(data), siteRecords: normalizeSiteRecords(data.siteRecords), calibration: normalizeCalibration(data.calibration), done: completedSteps(data.done) };
 }
 
 export function loadState(notify) {
   const state = {
     p: structuredClone(DEFAULTS),
+    siteRecords: {}, otherSiteRecords: {},
     calibration: null,
     g: null, r: null,
     tab: 'overview',
@@ -28,6 +31,14 @@ export function loadState(notify) {
     const s = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
     if (s && s.p) {
       state.p = loadParams(s.p);
+      // 另一套试排只留在本地工作草稿中，分享和导出只包含已选方案。
+      if (s.otherStove?.existingStove === !state.p.existingStove) {
+        state.otherStove = stoveSetup(loadParams(s.otherStove));
+      }
+      try {
+        state.siteRecords = normalizeSiteRecords(s.siteRecords);
+        if (state.otherStove) state.otherSiteRecords = normalizeSiteRecords(s.otherSiteRecords);
+      } catch { notify('现场核对记录格式异常，请对照备份复核'); }
       state.done = new Set(completedSteps(s.done));
       if (typeof s.season === 'string' && Object.hasOwn(SEASONS, s.season)) state.season = s.season;
       try { state.calibration = normalizeCalibration(s.calibration); }
@@ -39,7 +50,8 @@ export function loadState(notify) {
 
 export function saveState(state) {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ p: state.p, calibration: state.calibration, done: [...state.done], season: state.season }));
+    localStorage.setItem(STORE_KEY, JSON.stringify({ p: state.p, siteRecords: state.siteRecords,
+      otherSiteRecords: state.otherSiteRecords, otherStove: state.otherStove, calibration: state.calibration, done: [...state.done], season: state.season }));
     return true;
   } catch {
     return false;

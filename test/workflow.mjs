@@ -22,7 +22,7 @@ try {
   };
   await page.setViewport({ width: 1366, height: 768 });
   const params = {
-    roomL: 4.5, climate: 'huabei', burns: 4, burnH: 8, stovePos: 'out',
+    roomL: 4.5, climate: 'huabei', burns: 4, burnH: 8, stovePos: 'out', stoveW: 1, potSize: '65',
     prices: { fuelPrice: 0, brick: 1.23, transport: 108.01, stoveDoor: 0 }, optionalItems: { bedding: false },
   };
   await open('#heat=1&p=' + encodeURIComponent(JSON.stringify(params)));
@@ -70,6 +70,10 @@ try {
   const png = await readFile(await download('png'));
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
+  const summary = await readFile(await download('summary'));
+  assert.equal(summary.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(summary.readUInt32BE(16), 1080);
+  assert.ok(summary.readUInt32BE(20) > 1300);
   for (const key of ['plan', 'a', 'b', 'axon']) {
     const svg = await readFile(await download('svg-' + key), 'utf8');
     assert.match(svg, /^<svg/);
@@ -78,6 +82,7 @@ try {
   }
   const design = await download('json');
   const exported = JSON.parse(await readFile(design, 'utf8'));
+  assert.equal(exported.params.potSize, '65');
   await click('#btnReset');
   const before = await page.evaluate(() => __kang.state.p);
   const upload = async path => (await page.$('#importFile')).uploadFile(path);
@@ -89,6 +94,7 @@ try {
   await check(() => document.querySelector('#importApply').disabled, '错误文件禁止提交');
   await upload(design);
   await page.waitForFunction(() => !document.querySelector('#importApply').disabled);
+  assert.match(await page.$eval('#importStatus', el => el.textContent), /锅径 65 厘米/);
   await click('#importCancel');
   assert.deepEqual(await page.evaluate(() => __kang.state.p), before);
   await click('#btnImport');

@@ -33,7 +33,7 @@ export function summarizeBudget(items) {
     unquoted: items.filter(i => i.included && i.price === null).length };
 }
 
-function buildBOM(p, g) {
+export function buildBOM(p, g) {
   const pr = { ...DEFAULT_PRICES, ...p.prices };
   pr.baseConcrete ??= r2(pr.cement * 350 + pr.sand * 0.45 + pr.gravel * 0.85);
   const clim = CLIMATES[p.climate] || CLIMATES.nanfang;
@@ -50,11 +50,12 @@ function buildBOM(p, g) {
   };
 
   const kangArea = g.kangL * g.kangW;
-  const vBrick = vol((b) => b.mat === 'brick');
+  const buildStove = !p.existingStove && p.stoveKind !== 'heater';
+  const vBrick = vol((b) => b.mat === 'brick' && (buildStove || b.group !== 'stove'));
   const vPart = vol((b) => b.group === 'partition');
   const vKangWall = vol((b) => b.group === 'kangWall');
   const vChim = vol((b) => (b.group === 'chimL' || b.group === 'chimR') && b.mat === 'brick');
-  const vStove = vol((b) => b.group === 'stove' && b.mat === 'brick');
+  const vStove = buildStove ? vol((b) => b.group === 'stove' && b.mat === 'brick') : 0;
   const vIns = vol((b) => b.group === 'ins');
   const vBase = vol((b) => b.group === 'base');
   const vSlab = kangArea * p.slabT;
@@ -102,10 +103,8 @@ function buildBOM(p, g) {
     ['rainCap', '烟囱防雨帽', '镀锌铁皮或水泥预制', 1, '个', '防止雨水倒灌烟道'],
     ['birdMesh', '烟囱口防鸟网', '镀锌铁丝网 10mm 目', 1, '个', '封炕期防鸟筑巢、防鼠防虫掉进烟道，夏季必须装'],
     ['damper', '烟道插板阀', '铸铁 200×200', 1, '个', '是否适用及规格需由专业人员现场确认'],
-    ['grate', '铸铁炉篦', '配合灶膛尺寸', 1, '个', ''],
     ['cleanDoor', '清扫口门', '铸铁或铁皮 120×120', g.boxes.filter(b => b.id === 'cleanout').length,
       '个', '按图中清扫口数量估算，架空层通风口盖单独计价'],
-    ['pot', '铁锅', 'Φ500 生铁', 1, '口', '若家里已有可省'],
     ['flashing', '屋面泛水', '烟囱根部防水', 1, '项', '烟囱穿屋面处必须做，防止漏水'],
     ['fibre', '麻刀 / 抗裂纤维', '抹面掺料', 3, 'kg', '防止炕面开裂漏烟'],
   ];
@@ -115,12 +114,18 @@ function buildBOM(p, g) {
     ['bedding', '炕褥 / 褥垫', '棉花褥 5~8cm 厚', Math.ceil(kangArea / 2), '床', '冬季铺在炕面上，不要直接睡硬炕面'],
   ];
   for (const item of optItems) push(...item, 'extra');
+  if (buildStove) {
+    miscItems.push(['grate', '铸铁炉篦', '配合灶膛尺寸', 1, '个', ''],
+      ['pot', '铁锅', `Φ${g.pot.diameter * 10} mm 生铁`, g.pots.length, '口', g.pot.fits ? '按所选锅径核实当地单价' : '当前灶台放不下所选锅，请先调整尺寸']);
+  } else if (!p.existingStove) {
+    miscItems.push(['heater', '独立取暖炉', `${p.stoveL} × ${p.stoveW} m`, 1, '台', '整机待询价，实际接口及适配性另行核对']);
+  }
   if (g.stoveOut) {
     miscItems.push(['lintel', '过墙烟道过梁', '∠50×5 角钢 / 钢筋砖', 2, '根', `穿房间墙 ${r3(g.roomWallT * 1000)}mm + 炕墙 ${r3(p.wallT * 1000)}mm，洞口上沿必须有过梁承重`]);
     miscItems.push(['shelter', '灶间防雨棚', '彩钢瓦 / 树脂瓦', 1, '项', '室外灶必须有遮蔽，灶膛淋湿就点不着']);
   }
   for (const item of miscItems) push(...item);
-  for (const [key, id, name] of [['stoveDoor', 'fireDoor', '灶门'], ['ashDoor', 'ashDoor', '灰坑门']]) {
+  if (buildStove) for (const [key, id, name] of [['stoveDoor', 'fireDoor', '灶门'], ['ashDoor', 'ashDoor', '灰坑门']]) {
     const door = g.boxes.find(b => b.id === id);
     if (door) {
       const width = Math.max(door.x1 - door.x0, door.z1 - door.z0);

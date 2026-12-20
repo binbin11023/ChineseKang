@@ -1,6 +1,7 @@
 import { DEFAULTS, DEFAULT_PRICES, FLUE_TYPES, KANG_TYPES, FUELS, FINISH, STOVE_POS, CLIMATES } from './geom.js';
 import { ENVELOPE, FEED_KG_RANGE, r2 } from './calc.js';
 import { WALL_NAMES } from './layout.js';
+import { STOVE_KINDS } from './appliances.js';
 
 const wallChoices = [['auto', '自动避让'], ...Object.entries(WALL_NAMES)];
 
@@ -9,11 +10,11 @@ export const SCHEMA = [
   {
     group: '气候区与房间', open: true, items: [
       { k: 'climate', label: '气候区', type: 'select', options: Object.entries(CLIMATES).map(([v, o]) => [v, `${o.name}（${o.sub}）`]), noteKey: 'climate' },
-      { k: 'roomL', label: '房间长', unit: 'm', min: 2.4, max: 8, step: 0.1 },
-      { k: 'roomW', label: '房间进深', unit: 'm', min: 2.2, max: 6, step: 0.1 },
-      { k: 'roomH', label: '层高', unit: 'm', min: 2.4, max: 4, step: 0.05 },
-      { k: 'windowW', label: '窗宽', unit: 'm', min: 0.6, max: 3, step: 0.1 },
-      { k: 'windowH', label: '窗高', unit: 'm', min: 0.6, max: 2, step: 0.05 },
+      { k: 'roomL', label: '房间长', unit: 'm', min: 2.4, max: 8, step: .01, nudge: .1 },
+      { k: 'roomW', label: '房间进深', unit: 'm', min: 2.2, max: 6, step: .01, nudge: .1 },
+      { k: 'roomH', label: '层高', unit: 'm', min: 2.4, max: 4, step: .01, nudge: .05 },
+      { k: 'windowW', label: '窗宽', unit: 'm', min: 0.6, max: 3, step: 0.01 },
+      { k: 'windowH', label: '窗高', unit: 'm', min: 0.6, max: 2, step: 0.01 },
       {
         k: 'envelope', label: '围护结构条件', type: 'select',
         options: Object.entries(ENVELOPE).map(([v, o]) => [v, o.name]),
@@ -31,19 +32,23 @@ export const SCHEMA = [
       { k: 'stoveSide', label: '面向炕看灶台位置', type: 'select', options: [['left', '炕左端'], ['right', '炕右端']] },
       { k: 'stoveFacing', label: '灶口朝向', type: 'select', options: [['front', '朝炕前方'], ['side', '朝炕端外侧']] },
       { k: 'doorWall', label: '房门所在墙', type: 'select', options: wallChoices },
-      { k: 'doorW', label: '房门宽度', unit: 'm', min: 0.6, max: 1.5, step: 0.05 },
+      { k: 'doorW', label: '房门宽度', unit: 'm', min: 0.6, max: 1.5, step: 0.01 },
       { k: 'doorOffset', label: '房门距墙端', unit: 'm', min: 0, max: 7.4, step: 0.05,
         note: '俯视图上方为后墙。横墙从右端量，竖墙从前端量。门高 2 m，按向内开启 90° 检查。' },
       { k: 'windowWall', label: '窗户所在墙', type: 'select', options: wallChoices },
       { k: 'windowOffset', label: '窗中心偏移', unit: 'm', min: -3.7, max: 3.7, step: 0.05,
         note: '0 表示居中，正数向右或向前。自动避让会调整位置，选定墙面后按输入值布置。' },
+      { k: 'roomScene', label: '房间实景', type: 'select', options: [['off', '关闭'], ['both', '衣柜和桌凳'], ['desk', '桌凳'], ['storage', '衣柜'], ['empty', '只看空间']] },
+      { k: 'furnitureSide', label: '家具优先位置', type: 'select', options: [['auto', '自动摆放'], ['start', '靠灶一端'], ['end', '远离灶一端']] },
+      { k: 'personSpot', label: '人物位置', type: 'select', options: [['kang', '炕前'], ['stove', '灶前'], ['entry', '门口'], ['off', '隐藏人物']] },
+      { k: 'showWalk', label: '显示通道示意', type: 'check' },
     ],
   },
   {
     group: '炕体', open: true, items: [
       { k: 'autoKang', label: '炕长自动适配房间', type: 'check' },
-      { k: 'kangL', label: '炕长', unit: 'm', min: 1.4, max: 4.2, step: 0.05, dep: '!autoKang' },
-      { k: 'kangW', label: '炕宽', unit: 'm', min: 1.2, max: 2.6, step: 0.05 },
+      { k: 'kangL', label: '炕长', unit: 'm', min: 1.4, max: 4.2, step: .01, nudge: .05, dep: '!autoKang' },
+      { k: 'kangW', label: '炕宽', unit: 'm', min: 1.2, max: 2.6, step: .01, nudge: .05 },
       { k: 'type', label: '炕型', type: 'select', options: Object.entries(KANG_TYPES).map(([v, o]) => [v, o.name]), noteKey: 'type' },
       { k: 'insT', label: '保温层厚', unit: 'm', min: 0.03, max: 0.35, step: 0.01, note: '落地炕 200~300mm（干土/炉渣）；架空炕 50~80mm（炉渣板）。' },
       { k: 'flueH', label: '烟道高度', unit: 'm', min: 0.15, max: 0.45, step: 0.01, note: '规范 180~400mm。' },
@@ -60,9 +65,18 @@ export const SCHEMA = [
   },
   {
     group: '灶台与进出火口', open: true, items: [
+      { k: 'existingStove', label: '已有灶台，按实测位置配炕', type: 'check' },
+      { k: 'stoveKind', label: '灶型', type: 'select', options: Object.entries(STOVE_KINDS).map(([key, v]) => [key, v.name]) },
       { k: 'stovePos', label: '灶台位置', type: 'select', options: Object.entries(STOVE_POS).map(([v, o]) => [v, o.name]), noteKey: 'stovePos' },
-      { k: 'stoveL', label: '灶台长', unit: 'm', min: 0.6, max: 1.4, step: 0.05 },
-      { k: 'stoveW', label: '灶台宽', unit: 'm', min: 0.6, max: 1.2, step: 0.05 },
+      { k: 'stoveL', label: '灶台长', unit: 'm', min: 0.6, max: 2, step: 0.01, note: '与炕长同方向。室内灶会占用这段墙长。' },
+      { k: 'stoveW', label: '灶台宽', unit: 'm', min: 0.6, max: 1.2, step: 0.01, note: '灶台进深，与炕宽同方向。' },
+      { k: 'stoveHeight', dep: 'existingStove', label: '实测灶面高', unit: 'm', min: .3, max: 1.2, step: .01 },
+      { k: 'stoveOffset', dep: 'existingStove', label: '灶侧到端墙', unit: 'm', min: 0, max: 7.4, step: .01 },
+      { k: 'stoveBack', dep: 'existingStove', label: '灶背到炕靠墙', unit: 'm', min: 0, max: 7.4, step: .01 },
+      { k: 'potSize', label: '锅口直径', type: 'select', options: [
+        ['auto', '按灶台自动配锅'],
+        ...Array.from({length: 61}, (_, i) => [String(i + 30), `${i + 30} 厘米`]),
+      ], note: '按锅口直径试配。锅沿、深度与灶面开孔需另行核对。' },
       { k: 'inW', label: '进火口宽（喉眼）', unit: 'm', min: 0.16, max: 0.36, step: 0.01, note: '规范 200~240mm。' },
       { k: 'inH', label: '进火口高', unit: 'm', min: 0.14, max: 0.30, step: 0.01, note: '规范 180~240mm。' },
       { k: 'inTopGap', label: '进火口上檐距板底', unit: 'm', min: 0.03, max: 0.15, step: 0.01, note: '规范 50~100mm。留出"火舌"空间，防止板底局部过热开裂。' },
@@ -73,7 +87,7 @@ export const SCHEMA = [
   {
     group: '烟囱', open: true, items: [
       { k: 'chimIn', label: '烟囱内径', unit: 'm', min: 0.10, max: 0.26, step: 0.01, note: '上小下大，底部 120~240mm。' },
-      { k: 'chimH', label: '烟囱总高', unit: 'm', min: 2.5, max: 7, step: 0.1, note: '总高 ≥3.5m 且高出屋脊 0.5m。不是越高越好。' },
+      { k: 'chimH', label: '烟囱总高', unit: 'm', min: 2.5, max: 7, step: 0.01, note: '总高 ≥3.5m 且高出屋脊 0.5m。不是越高越好。' },
     ],
   },
   {
@@ -141,6 +155,14 @@ export function applyClimateDefaults(p, explicit = {}) {
 export const MAX_PRICE = 99999999.99;
 const isRecord = obj => obj !== null && typeof obj === 'object' && !Array.isArray(obj);
 
+// 数值按与滑杆相同的范围与步长取整，输入和返回值均为模型单位。
+export function normalizeNumber(field, value) {
+  const scale = field.scale || 1;
+  const units = Math.max(field.min, Math.min(field.max, value / scale));
+  const steps = Math.round((units - field.min) / field.step + 1e-9);
+  return Number(((field.min + steps * field.step) * scale).toFixed(6));
+}
+
 // 存档、链接按字段容错。文件导入则先校验整份参数，失败时不改动当前方案。
 export function loadParams(params, base = DEFAULTS, strict = false) {
   const p = structuredClone(base);
@@ -165,11 +187,7 @@ export function loadParams(params, base = DEFAULTS, strict = false) {
       if (typeof value === 'boolean') p[key] = value;
       else invalid(key);
     } else if (Number.isFinite(value)) {
-      const scale = field.scale || 1;
-      const units = Math.max(field.min, Math.min(field.max, value / scale));
-      // 与滑杆使用相同的步长，避免表单值、几何与存档各不相同。
-      const steps = Math.round((units - field.min) / field.step + 1e-9);
-      const normalized = Number(((field.min + steps * field.step) * scale).toFixed(6));
+      const normalized = normalizeNumber(field, value);
       if (Math.abs(normalized - value) > 1e-9) invalid(key);
       p[key] = normalized;
     } else invalid(key);

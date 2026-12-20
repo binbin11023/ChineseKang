@@ -17,6 +17,7 @@ try {
   await page.goto(url);
   await page.waitForFunction(() => window.__kang?.scene3d.renderer.info.render.triangles > 0);
   const click = selector => page.click(selector);
+  await click('#btnFull');
   const check = async (predicate, message) => assert.ok(await page.evaluate(predicate), message);
   const flues = [['huidong', '回洞式'], ['zhidong', '直洞式'], ['huadong', '花洞式']];
   const setNumber = async (key, value) => {

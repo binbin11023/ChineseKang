@@ -4,7 +4,11 @@ import { parseDesignFile, presetParams } from '../params.js';
 import { normalizeSnapshot } from '../session.js';
 import { measurementCSV } from '../calibration.js';
 import { initProjects } from '../projects.js';
+import { stoveDimensions } from '../stove.js';
+import { stoveLabel, potLabel } from '../appliances.js';
+import { livingLabel } from '../living.js';
 import { SHEETS } from './drawings.js';
+import { summaryImage } from './summaryImage.js';
 import { quoteMoney, totalLabel } from './quotes.js';
 import { $, clearLinkParam, toast } from './dom.js';
 
@@ -45,7 +49,11 @@ function bindImport(loadSnapshot) {
       const g = derive(params);
       const result = compute(params, g);
       status.textContent = `${CLIMATES[params.climate].name} · 房间 ${params.roomL} × ${params.roomW} m · ${FLUE_TYPES[params.flueType].name}。\n${totalLabel(result.cost)} ${quoteMoney(result.cost.total)}，${result.checks.filter(c => c.level === 'warn').length} 项需调整。`;
+      status.textContent += `\n${g.stoveOut ? '室外' : '室内'}${stoveLabel(params)} ${stoveDimensions(params, g)} · ${potLabel(g)}。`;
+      if (g.living) status.textContent += `\n家具试摆 · ${livingLabel(g)}。`;
       status.textContent += calibration ? `\n含 ${calibration.samples.length} 条测温记录。` : '\n不含测温记录。';
+      const sites = Object.keys(snapshot.siteRecords).length;
+      if (sites) status.textContent += `\n含 ${sites} 条现场核对记录。`;
       pending = snapshot;
       apply.disabled = false;
     } catch (err) {
@@ -61,24 +69,29 @@ function bindImport(loadSnapshot) {
   });
 }
 
-export function initFiles(state, scene3d, updates, syncForm, pauseBuild) {
+export function initFiles(state, scene3d, updates, syncForm, pauseBuild, showResult) {
   function getSnapshot() {
     updates.flush();
-    return structuredClone({ params: state.p, calibration: state.calibration, done: [...state.done] });
+    return structuredClone({ params: state.p, siteRecords: state.siteRecords, calibration: state.calibration, done: [...state.done] });
   }
 
-  function loadSnapshot({ params, calibration = null, done = [] }, message) {
+  function loadSnapshot({ params, siteRecords = {}, calibration = null, done = [] }, message) {
     clearLinkParam('p');
     state.p = structuredClone(params);
+    state.otherStove = null;
+    state.siteRecords = structuredClone(siteRecords);
+    state.otherSiteRecords = {};
     state.calibration = structuredClone(calibration);
     state.done = new Set(done);
     syncForm();
     updates.refresh();
+    showResult();
     toast(message);
   }
 
   function replaceDesign(params, message) {
-    if (state.calibration && !confirm('更换方案会清除当前的测温记录。请先用「保存与对比」保存需要保留的方案。确定继续吗？')) return;
+    if ((state.calibration || Object.keys(state.siteRecords).length || Object.keys(state.otherSiteRecords).length) &&
+      !confirm('更换方案会清除当前草稿里的测温和现场核对记录。请先到「我的方案」保存需要保留的版本。确定继续吗？')) return;
     loadSnapshot({ params }, message);
   }
 
@@ -87,7 +100,13 @@ export function initFiles(state, scene3d, updates, syncForm, pauseBuild) {
     const { p, g, r } = state;
     const today = new Date();
     const stamp = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map(n => String(n).padStart(2, '0')).join('-');
-    if (kind === 'json') {
+    if (kind === 'summary') {
+      summaryImage(state, stamp).then(blob => {
+        download(`火炕方案概览_${stamp}.png`, blob, 'image/png');
+        toast('已生成方案图片，请在下载记录中查看');
+      }).catch(() => toast('图片生成失败，请先下载设计备份'));
+      return;
+    } else if (kind === 'json') {
       download(`火炕设计_${stamp}.json`, JSON.stringify({ ...getSnapshot(), derived: { kangH: g.kangH, nCh: g.nCh, chW: g.chW, riseTotal: g.riseTotal }, cost: r.cost.total, budget: r.cost, items: r.bom }, null, 2), 'application/json');
     } else if (kind === 'measurements') {
       download(`测温记录_${stamp}.csv`, measurementCSV(state.calibration.samples), 'text/csv;charset=utf-8');
@@ -114,6 +133,9 @@ export function initFiles(state, scene3d, updates, syncForm, pauseBuild) {
 
   bindImport(loadSnapshot);
   const openProjects = initProjects($('#projectsDlg'), { getSnapshot, loadSnapshot, normalizeSnapshot });
+  $('#projectImport').onclick = () => { $('#projectsDlg').close(); $('#btnImport').click(); };
+  $('#projectImage').onclick = () => { $('#projectsDlg').close(); exportAs('summary'); };
+  $('#projectBackup').onclick = () => { $('#projectsDlg').close(); exportAs('json'); };
   $('#btnProjects').addEventListener('click', () => {
     pauseBuild();
     openProjects();
@@ -129,6 +151,7 @@ export function initFiles(state, scene3d, updates, syncForm, pauseBuild) {
   });
   $('#btnExport').addEventListener('click', () => {
     $('#exportDlg [value=measurements]').hidden = !state.calibration;
+    $('#moreExports').open = !document.body.classList.contains('guided');
     $('#exportDlg').showModal();
   });
   $('#exportDlg form').addEventListener('submit', e => {
@@ -136,5 +159,5 @@ export function initFiles(state, scene3d, updates, syncForm, pauseBuild) {
     if (kind && kind !== 'cancel') exportAs(kind);
   });
 
-  return exportAs;
+  return { exportAs, openProjects };
 }

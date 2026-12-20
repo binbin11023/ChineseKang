@@ -12,7 +12,7 @@ export function tabSteps(state, scene3d) {
     ? '正在搭建：三维视图从空房间开始，每一步把对应的部件砌出来。右侧是这一步的做法、验收标准和常见错误。'
     : '点下面的按钮，三维视图会回到<b>空房间</b>，然后按施工顺序一步步把炕砌出来：放线 → 防潮 → 保温 → 炕墙 → 火口 → 烟道 → 烟囱 → 灶台 → 炕面板 → 抹面 → 气密 → 烘炕 → 面层 → 使用。'}</p>
     <button id="btnBuildInline" class="build big">${bOn ? '⏹ 退出搭建' : '▶ 从零开始搭建'}</button>
-    ${bOn ? `<div class="buildtip">当前：第 ${cur + 1}/${STEPS.length} 步 · ${STEPS[cur].title}</div>` : ''}
+    ${bOn ? `<div class="buildtip">当前：第 ${cur + 1}/${STEPS.length} 步 · ${resolveStep(STEPS[cur], state.p).title}</div>` : ''}
   </div>
   ${detail}
   <div class="card">
@@ -24,16 +24,16 @@ export function tabSteps(state, scene3d) {
     ${STEPS.map((s, i) => `<button class="stepcard ${i === cur ? 'active' : ''} ${state.done.has(s.id) ? 'done' : ''}" data-step="${i}">
       <span class="sh">
         <span class="no">${state.done.has(s.id) ? '✓' : i + 1}</span>
-        <span class="st">${s.title}</span>
+        <span class="st">${resolveStep(s, state.p).title}</span>
         <span class="ph">${s.phase}</span>
-        <span class="sd">${s.dur}</span>
+        <span class="sd">${resolveStep(s, state.p).dur}</span>
       </span>
     </button>`).join('')}
   </div>`;
 }
 
 function stepDetailHTML(state, s, i) {
-  const names = buildNewNames(STEPS[i].id);
+  const names = s.id === 'stove' && (state.p.existingStove || state.p.stoveKind === 'heater') ? [] : buildNewNames(s.id);
   return `<div class="card stepdetail">
     <h3>第 ${i + 1} 步 · ${s.title} <span class="tag">${s.phase} · ${s.dur}</span></h3>
     <p><b>目标：</b>${s.goal}</p>

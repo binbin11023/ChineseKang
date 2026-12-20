@@ -483,6 +483,16 @@ export const STEPS = [
 
 // 按当前参数（灶台位置、气候区）取该步的实际内容
 export function resolveStep(s, p) {
+  if (s.id === 'stove' && (p.existingStove || p.stoveKind === 'heater')) {
+    return {
+      ...s, title: p.existingStove ? '核对已有灶台与炕的位置' : '核对取暖炉与火炕的位置',
+      goal: '核对实物、房间和图中连接位置。', dur: '现场确认',
+      tools: ['卷尺', '设备资料'], materials: [p.existingStove ? '已有灶具' : '取暖炉整机'],
+      points: ['按现场尺寸核对设备位置、朝向与灶前空间。', '请专业人员复核实际接口和排烟条件。'],
+      mistakes: ['把示意图当成设备安装图。'], accept: '设备和连接方案已由现场专业人员复核。',
+      local: '仅作位置演示，未模拟具体设备性能。',
+    };
+  }
   const v = s.variants && s.variants[p.stovePos];
   const base = v ? {
     ...s,

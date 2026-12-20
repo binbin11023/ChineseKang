@@ -1,10 +1,13 @@
+import { stoveLabel, potLabel } from '../appliances.js';
+import { livingLabel } from '../living.js';
 import { CLIMATES, KANG_TYPES, FLUE_TYPES, FUELS, SEASONS } from '../geom.js';
 import { ENVELOPE, r1, r2, r3 } from '../calc.js';
 import { resolveStep, STEPS } from '../steps.js';
 import { calibrationSummary } from '../calibration.js';
 import { budgetTable } from './quotes.js';
 import { fmtMoney, signedTemperature, coolingText } from './overview.js';
-import { CO_NOTE, REVIEW_NOTE, CHECK_LABELS, checkSummary } from './checks.js';
+import { issueAdvice } from './advice.js';
+import { CO_NOTE, REVIEW_NOTE, CHECK_LABELS, checkSummary, siteDetail } from './checks.js';
 import { SEASON_ORDER, SEASON_ICON, seasonTable } from './guide.js';
 import { SHEETS } from './drawings.js';
 import { $ } from './dom.js';
@@ -28,7 +31,10 @@ function buildPrintable(state) {
     ['炕型 / 保温层', `${KANG_TYPES[p.type].name} / ${(p.insT * 1000).toFixed(0)} mm`],
     ['烟道', `${FLUE_TYPES[p.flueType].name}，${g.nCh} 条 × ${(g.chW * 1000).toFixed(0)}mm 宽 × ${(p.flueH * 1000).toFixed(0)}mm 高，坡度 ${(g.slope * 1000).toFixed(0)}‰（总抬升 ${(g.riseTotal * 1000).toFixed(0)}mm）`],
     ['炕面板', `${p.slabType === 'cast' ? '现浇 C25 钢筋混凝土' : '预制空心板'}，厚 ${(p.slabT * 1000).toFixed(0)}mm`],
-    ['灶台', `${g.stoveOut ? '室外' : '室内'}，${p.stoveL}×${p.stoveW}×${r3(g.stoveH)} m${g.stoveOut ? `，过墙烟道长 ${(g.throatLen * 1000).toFixed(0)}mm` : ''}`],
+    ['灶台', `${stoveLabel(p)} · ${g.stoveOut ? '室外' : '室内'}，${p.stoveL}×${p.stoveW}×${r3(g.stoveH)} m${g.stoveOut ? `，过墙烟道长 ${(g.throatLen * 1000).toFixed(0)}mm` : ''}`],
+    ['灶口与锅', `朝${g.layout.facingName}，${potLabel(g)}`],
+    ...(p.existingStove ? [['实测灶位', `${g.stoveOut ? '' : '侧面距端墙 ' + p.stoveOffset + ' m，'}灶背距墙 ${p.stoveBack} m。已有灶体及配件不重复计价，改接另计。`]] : []),
+    ...(g.living ? [['实景试摆', livingLabel(g) + '。家具、人物和路线仅作示意。' + g.living.notes.join('。')]] : []),
     ['进火口（喉眼）', `${(p.inW * 1000).toFixed(0)} × ${(p.inH * 1000).toFixed(0)} mm，底标高 ${(g.inBot * 1000).toFixed(0)}mm，上檐距板底 ${(p.inTopGap * 1000).toFixed(0)}mm`],
     ['出烟口', `${(p.outW * 1000).toFixed(0)} × ${(p.outH * 1000).toFixed(0)} mm，底标高 ${(g.outBot * 1000).toFixed(0)}mm${g.chimOutside ? `，过墙长 ${(g.outPortLen * 1000).toFixed(0)}mm` : ''}`],
     ['烟囱', `内径 ${(p.chimIn * 1000).toFixed(0)}mm，高 ${p.chimH}m，位于${g.layout.chimneyWallName}一侧${g.chimOutside ? '（室外）' : ''}`],
@@ -38,7 +44,7 @@ function buildPrintable(state) {
     ['房间需热量', `${r1(r.heat.Qneed)} W（${r1(r.heat.perM2)} W/m²）`],
     ['燃料放热功率', `${r1(r.flue.P_fuel)} kW，烟气量 ${r1(r.flue.Vg)} m³/h`],
     ['炕体吸热功率', `${r1(r.absorb.Qk)} kW（占燃料 ${r1(r.absorb.ratioK * 100)}%）`],
-    ['系统热效率（含做饭）', `${r1(r.absorb.sysEta * 100)}%，其中进入卧室 ${r1(r.absorb.roomEta * 100)}%`],
+    [p.stoveKind === 'heater' ? '系统热效率' : '系统热效率（含做饭）', `${r1(r.absorb.sysEta * 100)}%，其中进入卧室 ${r1(r.absorb.roomEta * 100)}%`],
     ['烟囱出口烟温', `${r1(r.absorb.T_top)} ℃`],
     ['喉眼 / 烟囱 / 烟道流速', `${r3(r.flue.v_throat)} / ${r3(r.flue.v_chim)} / ${r3(r.flue.v_leg)} m/s`],
     ['烟气停留时间', `${r1(r.flue.tRes)} 秒`],
@@ -54,9 +60,11 @@ function buildPrintable(state) {
     ['首次点火', r.forecast.cold.firstKg ? `约 ${r1(r.forecast.cold.firstKg)} kg` : '—'],
     ['整个采暖季', `约 ${Math.round(r.forecast.fuel.perSeason)} kg ≈ ${fmtMoney(r.forecast.fuel.costSeason)}（${r.forecast.fuel.heatDays} 天）`],
   ]))}
-    <div class="p-warn"><b>设计校验　${checkSummary(r.checks)}</b>
-      ${r.checks.filter(c => c.level === 'warn' || c.level === 'site').map(c =>
-        `<div>${CHECK_LABELS[c.level]} · ${c.title}：${c.value}（${c.req}）。${c.note}</div>`).join('')}
+    <div class="p-warn"><b>设计校验　${checkSummary(r.checks,state)}</b>
+      ${r.checks.filter(c => c.level === 'warn' || c.level === 'site').map(c => {
+        const {label,value} = c.level === 'site' ? siteDetail(state,c) : {label:CHECK_LABELS.warn,value:c.value};
+        return `<div>${label} · ${c.title}　${value}（${c.req}）。${c.level === 'warn' ? issueAdvice(state, c).tip : c.note}</div>`;
+      }).join('')}
     </div>
   </div>
 

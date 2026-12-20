@@ -87,11 +87,11 @@ export function compute(p, g) {
   const Qstove = P_fuel * fuel.stove;                          // 灶体散热总量 kW
   const QstoveRoom = g.stoveOut ? 0 : Qstove;                  // 其中进入房间的部分
   const QstoveOut = g.stoveOut ? Qstove : 0;                   // 留在室外的部分
-  const Qpot = P_fuel * fuel.pot;                              // 锅具做饭利用 kW
+  const Qpot = p.stoveKind === 'heater' ? 0 : P_fuel * fuel.pot;
   const Qstack = Math.max(0, P_fuel - Qk - Qstove - Qpot);     // 烟囱带走 kW
   const T_g1 = T_g0 - Qk * 1000 / mCp;
   const T_top = Math.max(25, T_g1 - 0.08 * (T_g1 - 20));
-  const sysEta = fuel.pot + fuel.stove + Qk / P_fuel;          // 系统热效率（规范口径，含做饭）
+  const sysEta = Qpot / P_fuel + fuel.stove + Qk / P_fuel;
   const roomEta = Qk / P_fuel + QstoveRoom / P_fuel;           // 真正进入卧室的热量比例
 
   res.absorb = {
@@ -303,10 +303,26 @@ function forecast(p, res) {
 function buildChecks(p, g, res) {
   const c = [];
   const clim = CLIMATES[p.climate] || CLIMATES.nanfang;
-  const record = (title, level, value, req, note) => c.push({ title, level, value, req, note });
+  const record = (title, level, value, req, note, extra) => c.push({ title, level, value, req, note, ...extra });
   const add = (title, ok, value, req, note) => record(title, ok ? 'ok' : 'warn', value, req, note);
 
-  const layoutIssues = g.layout.door ? g.layoutWarnings : [...g.layoutWarnings, '房门无法自动避开构件，未布置房门'];
+  // 保留未取整的模拟读数。试算和界面沿用同一范围，避免解析显示文案。
+  function metric(title, reading, min, max, unit, value, req, note) {
+    const gap = Math.max(0, min === null ? 0 : min - reading, max === null ? 0 : reading - max);
+    add(title, gap === 0, value, req, note);
+    c.at(-1).metric = { reading, min, max, unit, gap };
+  }
+
+  const layoutIssues = g.layout.door ? [...g.layoutWarnings] : [...g.layoutWarnings, '房门无法自动避开构件，未布置房门'];
+  if (p.kangW > g.maxKangW) record('炕前活动空间', 'warn', `炕前剩余 ${Math.round((g.layout.roomW - p.kangW) * 100)} 厘米`,
+    '模型预留 60 厘米活动空间', `按这面墙布置，炕宽可试调到 ${Math.round(g.maxKangW * 100)} 厘米。`);
+  if (g.stoveShift) layoutIssues.push('模型为留出灶前空间调整了灶台位置');
+  if (g.portWarnings.length) record('灶膛和烟口尺寸', 'warn', g.portWarnings.join(' '),
+    '检查各开口与炕底的相对位置', '请让专业人员对照剖面图复核灶膛、进火口和出烟口。');
+  if (g.living?.notes.length) record('家具与通道试摆', 'warn', g.living.notes.join('。'), '按图中人物占宽试走',
+    '可以尝试更换灶口方向、调整门位或减少家具。该结果只作空间参照。');
+  if (g.stoveWarnings.length) record('灶台与火炕匹配', 'warn', g.stoveWarnings.join(' '),
+    '核对锅口、灶台和进火口的尺寸', '请按现场尺寸复核灶台和炕的连接。');
   add('平面布局边界', !layoutIssues.length, layoutIssues.join('、') || '各部件均在设计区域内',
     '核对房间净尺寸、门窗开口和设备位置', '越界或重叠时请调整尺寸或位置。房门按向内开启 90° 检查。');
   if (g.clearanceWarnings.length) {
@@ -324,15 +340,17 @@ function buildChecks(p, g, res) {
   add('进火口上檐距炕面板底', p.inTopGap >= 0.05 && p.inTopGap <= 0.10, `${r3(p.inTopGap * 1000)} mm`, '50~100 mm',
     '留出这层"火舌"空间，可避免烟气一进炕就冲刷板底、局部过热开裂。');
   const stoveHeightMm = r3(g.stoveH * 1000);
-  add('灶台高度', stoveHeightMm >= 400 && stoveHeightMm <= 600, `${stoveHeightMm} mm`, '本模型采用 400~600 mm 的设计范围',
+  if (p.existingStove || p.stoveKind === 'heater') record('设备接口与炕的匹配', 'site', `台面高 ${stoveHeightMm} mm`,
+    '按实物复测', '请核对设备的实际出口、连接方式与排烟条件。图中只按示意位置试排，温度未针对实际设备校准。', { siteKey: 'device' });
+  else add('灶台高度', stoveHeightMm >= 400 && stoveHeightMm <= 600, `${stoveHeightMm} mm`, '本模型采用 400~600 mm 的设计范围',
     stoveHeightMm < 400 ? '灶台低于设计范围。' : stoveHeightMm > 600 ? '灶台高于设计范围。' : '符合设计范围。');
-  add('喉眼（进火口）流速', res.flue.v_throat >= 0.08 && res.flue.v_throat <= 0.60, `${r3(res.flue.v_throat)} m/s`, '经验区间 0.08~0.60 m/s',
+  metric('喉眼（进火口）流速', res.flue.v_throat, 0.08, 0.60, '米/秒', `${r3(res.flue.v_throat)} m/s`, '经验区间 0.08~0.60 m/s',
     res.flue.v_throat < 0.08 ? '烟气流速过低，容易倒烟、返味。可加大进火口或提高单位时间燃料量。'
       : res.flue.v_throat > 0.60 ? '流速过高，抽力过猛，柴烧得太快、热量被抽走。可缩小进火口或加灶门挡板。' : '流速合理。');
-  add('烟囱出口流速', res.flue.v_chim >= 0.30 && res.flue.v_chim <= 1.00, `${r3(res.flue.v_chim)} m/s`, '经验区间 0.30~1.00 m/s',
+  metric('烟囱出口流速', res.flue.v_chim, 0.30, 1.00, '米/秒', `${r3(res.flue.v_chim)} m/s`, '经验区间 0.30~1.00 m/s',
     res.flue.v_chim < 0.30 ? `排烟偏慢，冬季阴雨逆温天容易倒灌。建议烟囱内径减到 ${r3(Math.max(0.12, Math.sqrt(res.flue.Vg / 3600 / 0.45)) * 1000)}mm 左右。`
       : res.flue.v_chim > 1.00 ? '排烟过快，抽力过强，热量损失大。建议加大烟囱内径或缩短高度。' : '排烟速度合理。');
-  add('烟气在炕洞内停留时间', res.flue.tRes >= 40 && res.flue.tRes <= 400, `${r1(res.flue.tRes)} 秒`, '经验区间 40~400 秒',
+  metric('烟气在炕洞内停留时间', res.flue.tRes, 40, 400, '秒', `${r1(res.flue.tRes)} 秒`, '经验区间 40~400 秒',
     res.flue.tRes < 40 ? '停留时间太短，换热不充分，炕面热不匀。可增加烟道条数、降低烟道高度或用回洞式。'
       : res.flue.tRes > 400 ? '停留时间过长，阻力大、积灰多。可减少烟道条数或加大烟道高度。' : '换热时间充分。');
   add('烟囱出口烟温', res.absorb.T_top >= 60 && res.absorb.T_top <= 220, `${r1(res.absorb.T_top)} ℃`, '经验区间 60~220 ℃',
@@ -340,22 +358,23 @@ function buildChecks(p, g, res) {
       : res.absorb.T_top > 220 ? '烟温过高，大量热量从烟囱跑掉，浪费燃料。可增加烟道条数、加长烟道（回洞式）或降低火量。' : '烟温合理，热量利用充分。');
   add('炕体吸热占比', res.absorb.ratioK >= 0.15, `${r1(res.absorb.ratioK * 100)}%`, '木柴经验值 15~25%',
     res.absorb.ratioK < 0.15 ? '燃料热量进入炕体的比例偏低。烟气热容决定了换热上限——加大灶门进风（更多过量空气）、提高单位时间燃料量、增加烟道换热面积都能提高它。'
-      : `受烟气热容限制，这是柴灶连炕的正常水平。系统总热效率（含做饭）约 ${r1(res.absorb.sysEta * 100)}%，其中真正进入卧室的约 ${r1(res.absorb.roomEta * 100)}%${g.stoveOut ? '（室外灶少了灶体那 12%）' : ''}。`);
-  add('烟囱抽力', res.draft.dP_avail >= res.draft.dP_req * 1.5, `${r1(res.draft.dP_avail)} Pa（阻力 ${r2(res.draft.dP_req)} Pa）`, '抽力 ≥ 1.5 倍系统阻力',
+      : `按当前模型估算，系统总热效率${p.stoveKind === 'heater' ? '' : '（含做饭）'}约 ${r1(res.absorb.sysEta * 100)}%，其中真正进入卧室的约 ${r1(res.absorb.roomEta * 100)}%${g.stoveOut ? '（室外灶少了灶体那 12%）' : ''}。`);
+  metric('烟囱抽力', res.draft.dP_avail / res.draft.dP_req, 1.5, null, '倍', `${r1(res.draft.dP_avail)} Pa（阻力 ${r2(res.draft.dP_req)} Pa）`, '抽力 ≥ 1.5 倍系统阻力',
     res.draft.dP_avail < res.draft.dP_req * 1.5 ? '抽力不足，会倒烟。请加高烟囱（高出屋脊 0.5m 以上，总高 ≥3.5m）或减小烟道阻力。'
       : `模型估算抽力为阻力的 ${r1(res.draft.ratio)} 倍。实际排烟情况需由专业人员现场复核。`);
   add('烟囱总高', p.chimH >= 3.5, `${r1(p.chimH)} m`, '总高 ≥3.5 m',
     p.chimH < 3.5 ? '设计总高偏低。' : '设计总高达到设定值。');
-  record('烟囱口与屋脊高差', 'site', '尚无现场高差数据', '本方案的设计要求为高出屋脊至少 0.5 m',
-    '请现场测量烟囱口与屋脊的高差，并按现场屋面条件复核。');
+  const minRiseCm = 50;
+  record('烟囱口与屋脊高差', 'site', '尚无现场高差数据', `本方案的设计要求为高出屋脊至少 ${minRiseCm / 100} m`,
+    '请现场测量烟囱口与屋脊的高差，并按现场屋面条件复核。', { siteKey: 'roof', minRiseCm });
   const Tk = res.sim.statK;
-  add('炕面平均温度（24h 模拟）', Tk.avg >= p.surfT - 3, `${r1(Tk.avg)} ℃（目标 ${p.surfT}℃）`, '平均 ≥ 目标 −3℃',
+  metric('炕面平均温度（24h 模拟）', Tk.avg, p.surfT - 3, null, '℃', `${r1(Tk.avg)} ℃（目标 ${p.surfT}℃）`, '平均 ≥ 目标 −3℃',
     Tk.avg < p.surfT - 3 ? `炕面烧不到目标温度。可点"按目标炕温配燃料"自动加大火量，或改善围护结构（吊顶保温最划算）。` : '炕面温度达标。');
-  add('炕面昼夜温差', Tk.max - Tk.min <= 25, `${r1(Tk.max - Tk.min)} K（${r1(Tk.min)}~${r1(Tk.max)}℃）`, '≤25 K（蓄热稳定性）',
+  metric('炕面昼夜温差', Tk.max - Tk.min, null, 25, '℃', `${r1(Tk.max - Tk.min)} K（${r1(Tk.min)}~${r1(Tk.max)}℃）`, '≤25 K（蓄热稳定性）',
     Tk.max - Tk.min > 25 ? '昼夜温差大，说明蓄热不足、停火后凉得快。落地炕加厚保温层、或改用回洞式加长烟道可改善。' : '蓄热稳定，停火后能持续放热。');
-  add('炕面最高温度', Tk.max <= 60, `${r1(Tk.max)} ℃`, '≤60℃（防烫伤、防开裂）',
+  metric('炕面最高温度', Tk.max, null, 60, '℃', `${r1(Tk.max)} ℃`, '≤60℃（防烫伤、防开裂）',
     Tk.max > 60 ? '模拟峰值超过参考上限，请复核方案。' : '模拟峰值在参考范围内，局部实际温度需现场确认。');
-  add('室温达标小时数（≥12℃）', res.sim.comfortHours >= 18, `${r1(res.sim.comfortHours)} 小时/天`, '≥18 小时/天',
+  metric('室温达标小时数（≥12℃）', res.sim.comfortHours, 18, null, '小时', `${r1(res.sim.comfortHours)} 小时/天`, '≥18 小时/天',
     res.sim.comfortHours < 18 ? `室温达标时间不足。房间平均 ${r1(res.sim.statR.avg)}℃。火炕房间靠辐射取暖，室温 12~16℃ 即可，但低于 12℃ 就偏冷了。可加大火量或做吊顶保温。` : `室温平均 ${r1(res.sim.statR.avg)}℃，可以接受。`);
   record('房间需热量', 'info', `${r1(res.heat.Qneed)} W（${r1(res.heat.perM2)} W/m²）`, '设计工况：室外 ' + p.outdoorT + '℃ / 室内 ' + p.indoorT + '℃',
     `围护结构条件：${(ENVELOPE[p.envelope] || ENVELOPE.raw).name}。${clim.name}采暖期约 ${clim.heatDays} 天（${clim.period}），做吊顶保温通常比加大火量更省钱。`);
@@ -365,7 +384,7 @@ function buildChecks(p, g, res) {
     p.chimIn < 0.12 ? '内径过小，阻力大。' : p.chimIn > 0.24 ? '内径过大，抽力过剩且易倒灌。' : '符合要求。');
   record('一氧化碳风险（灶台位置）', 'site', g.stoveOut ? '室外灶' : '室内灶',
     '现场核实报警器、通风及烟道气密性',
-    g.stoveOut ? '请同时检查过墙烟道及其接缝。' : '灶膛位于室内，请核实卧室的通风及报警条件。');
+    g.stoveOut ? '请同时检查过墙烟道及其接缝。' : '灶膛位于室内，请核实卧室的通风及报警条件。', { siteKey: 'air' });
   if (g.stoveOut) {
     add('过墙烟道长度', g.throatLen <= 0.62, `${r3(g.throatLen * 1000)} mm（房间墙 ${r3(g.roomWallT * 1000)} + 炕墙 ${r3(p.wallT * 1000)}）`, '宜 ≤620 mm',
       g.throatLen > 0.62 ? '过墙烟道偏长，阻力大、易积灰、温降明显。可把炕墙减薄到 120mm，或把灶紧贴外墙。'

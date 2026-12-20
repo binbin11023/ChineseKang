@@ -1,3 +1,6 @@
+import { siteProgress } from '../siteRecords.js';
+import { stoveLabel, potLabel } from '../appliances.js';
+import { livingLabel } from '../living.js';
 import { CLIMATES, KANG_TYPES, FUELS } from '../geom.js';
 import { r1, r2, r3 } from '../calc.js';
 import { calibrationSummary } from '../calibration.js';
@@ -21,9 +24,9 @@ export function tabOverview(state) {
   const s = r.sim;
   const ab = r.absorb;
   const warnings = r.checks.filter(c => c.level === 'warn').length;
-  const site = r.checks.filter(c => c.level === 'site').length;
+  const site = siteProgress(state);
   const stack = [
-    ['锅具做饭', ab.ratioPot, '#8b5a2b'],
+    ...(p.stoveKind === 'heater' ? [] : [['锅具做饭', ab.ratioPot, '#8b5a2b']]),
     [g.stoveOut ? '灶体散热（留在室外）' : '灶体向室内', ab.ratioStove, g.stoveOut ? '#7a8b99' : '#c0843c'],
     ['炕体吸收', ab.ratioK, '#c2410c'],
     ['烟囱排走', ab.ratioStack, '#9aa3ad'],
@@ -40,7 +43,7 @@ export function tabOverview(state) {
     </div>
     <div class="result-links">
       <button data-jump="bom">${budgetLink(r.cost)}</button>
-      <button data-jump="checks" class="${warnings ? 'needs-review' : ''}">${warnings ? warnings + ' 项需调整' : site + ' 项需现场确认'}</button>
+      <button data-jump="checks" class="${warnings ? 'needs-review' : ''}">${warnings ? warnings + ' 项需调整' : site.title}</button>
     </div>
   </div>
 
@@ -61,7 +64,7 @@ export function tabOverview(state) {
     <h3>燃料热量去向</h3>
     <div class="stack">${stack.map(([, v, c]) => `<div style="width:${(v * 100).toFixed(1)}%;background:${c}" title="${(v * 100).toFixed(0)}%">${v > 0.09 ? (v * 100).toFixed(0) + '%' : ''}</div>`).join('')}</div>
     <div class="legend">${stack.map(([n, v, c]) => `<span><i style="background:${c}"></i>${n} ${(v * 100).toFixed(0)}%</span>`).join('')}</div>
-    <p class="sub">模型估算系统总热效率（含做饭）约 <b>${r1(ab.sysEta * 100)}%</b>，进入卧室的热量约占燃料热量的 <b>${r1(ab.roomEta * 100)}%</b>。${g.stoveOut ? '室外灶的散热未计入卧室。' : ''}</p>
+    <p class="sub">模型估算系统总热效率${p.stoveKind === 'heater' ? '' : '（含做饭）'}约 <b>${r1(ab.sysEta * 100)}%</b>，进入卧室的热量约占燃料热量的 <b>${r1(ab.roomEta * 100)}%</b>。${g.stoveOut ? '室外灶的散热未计入卧室。' : ''}</p>
   </div>
 
   <div class="card">
@@ -79,7 +82,9 @@ export function tabOverview(state) {
       <dt>户型</dt><dd>${g.layout.summary}</dd>
       <dt>烟道</dt><dd>${g.nCh} 条 × ${(g.chW * 1000).toFixed(0)}mm 宽 × ${(p.flueH * 1000).toFixed(0)}mm 高</dd>
       <dt>烟道底总抬升</dt><dd>${(g.riseTotal * 1000).toFixed(0)} mm（${(g.slope * 1000).toFixed(0)}‰）</dd>
-      <dt>灶台</dt><dd>${g.stoveOut ? '室外' : '室内'} · ${p.stoveL}×${p.stoveW}×${r3(g.stoveH)} m</dd>
+      <dt>灶台</dt><dd>${stoveLabel(p)} · ${g.stoveOut ? '室外' : '室内'} · ${p.stoveL}×${p.stoveW}×${r3(g.stoveH)} m</dd>
+      <dt>灶口与锅</dt><dd>朝${g.layout.facingName} · ${potLabel(g)}</dd>
+      ${g.living ? `<dt>实景试摆</dt><dd>${livingLabel(g)}</dd>` : ''}
       ${g.stoveOut ? `<dt>过墙烟道</dt><dd>长 ${(g.throatLen * 1000).toFixed(0)} mm（房间墙 ${(g.roomWallT * 1000).toFixed(0)} + 炕墙 ${(p.wallT * 1000).toFixed(0)}）</dd>` : ''}
       <dt>进火口</dt><dd>${(p.inW * 1000).toFixed(0)} × ${(p.inH * 1000).toFixed(0)} mm，底标高 ${(g.inBot * 1000).toFixed(0)}mm</dd>
       <dt>出烟口</dt><dd>${(p.outW * 1000).toFixed(0)} × ${(p.outH * 1000).toFixed(0)} mm，底标高 ${(g.outBot * 1000).toFixed(0)}mm${g.chimOutside ? `，过墙长 ${(g.outPortLen * 1000).toFixed(0)}mm` : ''}</dd>

@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GeometryPool, texSize } from './scene/geometry.js';
+import { addLiving } from './scene/living.js';
 import { cameraTransition, advanceCamera } from './scene/camera.js';
 import { createFrameLoop } from './scene/frame-loop.js';
 import { advanceParticles, buildParticles } from './scene/particles.js';
@@ -134,7 +135,7 @@ export class KangScene {
 
   _initTextures() {
     this.T = {
-      day: TX.backdrop('#f5f7f9', '#d3dce5'), night: TX.backdrop('#243246', '#0e141e'),
+      day: TX.backdrop('#faf9f6', '#e9e6de'), night: TX.backdrop('#243246', '#0e141e'),
       brick: TX.brickTexture(), concrete: TX.concreteTexture('#b4b2ac'), concreteDark: TX.concreteTexture('#8f8d88'),
       slag: TX.slagTexture(), mortar: TX.mortarTexture(), wood: TX.woodTexture(),
       tile: TX.tileTexture(), vinyl: TX.vinylTexture(), mat: TX.matTexture(),
@@ -185,8 +186,10 @@ export class KangScene {
       case 'sheet': m = new THREE.MeshStandardMaterial({ map: TX.fabricTexture('#e8e2d2'), roughness: 0.95 }); break;
       case 'pillow': m = new THREE.MeshStandardMaterial({ map: TX.fabricTexture('#f6f3ea'), roughness: 0.95 }); break;
       case 'table': m = new THREE.MeshStandardMaterial({ map: T.wood, roughness: 0.5, color: '#c99a66' }); break;
-      case 'pot': m = S({ color: '#1b1c1e', roughness: 0.45, metalness: 0.8, side: THREE.DoubleSide }); break;
-      default: m = S({ color: '#888888' });
+      case 'pot': m = S({ color: '#454140', roughness: .55, metalness: .32, side: THREE.DoubleSide }); break;
+      case 'stoveTrim': m = S({ color: '#756861', roughness: .53, metalness: .35 }); break;
+      case 'doorPanel': m = S({ color: '#524c49', roughness: .7, metalness: .16 }); break;
+      default: m = S({ color: name.startsWith('#') ? name : '#888888', roughness: .76 });
     }
     m.userData.base = { transparent: m.transparent, opacity: m.opacity };
     m.userData.clip = !NONCLIP.includes(name);
@@ -353,15 +356,47 @@ export class KangScene {
 
     // 铁锅
     const stove = grp('stove');
-    const pot = new THREE.Mesh(
-      geometry.pot(g.pot.r),
-      this._mat('pot', 'stove'),
-    );
-    pot.position.set(g.pot.x, g.stoveH + 0.005, g.pot.z);
-    pot.castShadow = true;
-    stove.add(pot);
+    for (const [index, bowl] of g.pots.entries()) {
+      const seat = addMesh(stove, geometry.potSeat(bowl.r), this._mat('mortar', 'stove'));
+      seat.position.set(bowl.x, g.stoveH - .06, bowl.z);
+      if (bowl.fits) {
+        const pot = addMesh(stove, geometry.pot(bowl.r), this._mat('pot', 'stove'));
+        pot.name = index ? 'secondPot' : 'ironPot';
+        pot.scale.y = bowl.depth / bowl.r;
+        pot.position.set(bowl.x, g.stoveH + .005, bowl.z);
+        const rim = addMesh(stove, geometry.potRim(bowl.r), this._mat('stoveTrim', 'stove'));
+        rim.position.copy(pot.position);
+        for (const side of [-1, 1]) {
+          const handle = addMesh(stove, geometry.potHandle(), this._mat('stoveTrim', 'stove'));
+          handle.position.copy(rim.position);
+          handle.position.x += side * (bowl.r - .002);
+          if (side < 0) handle.rotation.y = Math.PI;
+        }
+      }
+    }
+    // 灶口与灰坑门随实测门板一起转向，拉手用于区分添柴面和砖墙。
+    for (const name of ['fireDoor', 'ashDoor']) {
+      const door = this.groups.door?.getObjectByName(name);
+      if (!door) continue;
+      const b = door.userData.box, side = p.stoveFacing === 'side';
+      const width = side ? b.z1 - b.z0 : b.x1 - b.x0, height = b.y1 - b.y0;
+      if (height < .045) continue;
+      const face = new THREE.Group();
+      door.add(face);
+      if (side) face.rotation.y = -Math.PI / 2;
+      const detail = (w, h, d, x, z, mat) => {
+        const part = addMesh(face, geometry.rounded(w, h, d, 1, .004), this._mat(mat, 'door'));
+        part.position.set(x, 0, z);
+      };
+      detail(width - .018, height - .014, .012, 0, .013, 'stoveTrim');
+      detail(width - .036, height - .03, .01, 0, .02, 'doorPanel');
+      const grip = Math.min(height * .55, .10);
+      detail(.018, grip, .027, width * .36, .034, 'stoveTrim');
+      if (name === 'fireDoor') detail(width * .47, .014, .004, -width * .08, .026, 'iron');
+    }
 
     // 家具
+    this.livingGroup = addLiving(this, room, addMesh);
     const fu = grp('furniture');
     const kx = (g.kangX0 + g.kangX1) / 2;
     const mat = addMesh(fu, geometry.rounded(g.kangL * 0.94, 0.07, g.kangW * 0.86, 2, 0.026), this._mat('sheet'));
@@ -415,7 +450,8 @@ export class KangScene {
     const fbx = (g.fbX0 + g.fbX1) / 2, fbz = (g.fbZ0 + g.fbZ1) / 2;
     this.ember.scale.set(Math.max(0.2, g.fbX1 - g.fbX0 - 0.06), Math.max(0.2, g.fbZ1 - g.fbZ0 - 0.06), 1);
     this.ember.position.y = 0.012;
-    this.fireBox = { x: fbx, y: g.grateY, z: fbz, h: g.fireboxH };
+    const potBottom = g.stoveH - (g.pot.fits ? g.pot.depth : 0);
+    this.fireBox = { x: fbx, y: g.grateY, z: fbz, h: Math.min(g.fireboxH, potBottom - g.grateY) };
     this.chimTop = new THREE.Vector3(...g.chimOutlet);
     this.chimney = this.groups[g.chimLeft ? 'chimL' : 'chimR'];
 
@@ -499,6 +535,7 @@ export class KangScene {
       group.visible = this.layerAvailable(name) && !this.hiddenLayers.has(name);
     }
     this.floorShadow.visible = this.getLayerVisible('room');
+    if (this.livingGroup) this.livingGroup.visible = !s.xray && !s.heat && !this.bst.on && !s.explode;
     this._applyHeat();
     if (this.ceilingMesh) this.ceilingMesh.visible = s.ceiling;
     const showLbl = s.labels || s.explode > 0.12;
@@ -634,7 +671,8 @@ export class KangScene {
     const [nearX, nearZ] = toRoom(f, localX + 0.35, f.roomW / 2 + R * 0.5);
     const [targetX, targetZ] = toRoom(f, localX, g.kangW * 0.45);
     const views = {
-      iso: { pos: [cx + R * 0.30, H * 0.95 + R * 0.45, cz + R * 1.25], tgt: [cx, H * 0.41, cz * 0.7] },
+      living: { pos: [cx + R * .61, R * .99, cz + R * .62], tgt: [cx, .64, cz] },
+      iso: { pos: [cx + R * 0.68, H * 0.95 + R * 0.54, cz + R * 1.08], tgt: [cx, H * 0.41, cz * 0.8] },
       explode: { pos: [cx + R * 0.55, H * 0.6 + R * 1.05, cz + R * 1.75], tgt: [cx, H * 0.55, cz * 0.7] },
       top: { pos: [cx, R * 1.9, cz + 0.01], tgt: [cx, 0, cz] },
       front: { pos: [cx, cy * 1.35, cz + R * 1.5], tgt: [cx, cy, cz * 0.4] },
@@ -676,7 +714,7 @@ export class KangScene {
       // 斜视时墙顶比墙脚更接近镜头。室外灶的地坪单独计入，避免为不存在的外墙留白。
       const room = { group: 'room', x0: -ROOM_WALL_T, x1: roomL + ROOM_WALL_T,
         y0: -0.08, y1: this.p.roomH + 0.05, z0: -ROOM_WALL_T, z1: roomW + ROOM_WALL_T };
-      const bounds = [...this.g.boxes, room];
+      const bounds = view === 'living' ? [{ ...room, y1: 1.3 }] : [...this.g.boxes, room];
       if (this.g.stoveOut) bounds.push({ ...room, x0: this.g.stoveX0 - 0.35, x1: -ROOM_WALL_T, y1: 0 });
       for (const b of bounds) {
         const [dx, dy, dz] = EXPLODE[b.group];
@@ -814,9 +852,10 @@ export class KangScene {
         this.flames.forEach((sp, i) => {
           const ph = t * (2.2 + i * 0.35) + i * 1.7;
           const up = (ph % 1.6) / 1.6;
-          sp.position.set((i - 3) * 0.06 + Math.sin(ph * 2) * 0.02, 0.05 + up * Math.min(0.3, fb.h * 0.9), Math.cos(i * 2.1) * 0.07);
+          // 高度按锅底到炉篦的距离收缩，俯视时火苗不会穿进锅里。
+          sp.position.set((i - 3) * 0.06 + Math.sin(ph * 2) * 0.02, (.2 + .5 * up) * fb.h, Math.cos(i * 2.1) * 0.07);
           const sc = 0.14 + 0.1 * Math.sin(ph * 3) + up * 0.08;
-          sp.scale.set(sc, sc * 1.5, 1);
+          sp.scale.set(sc, Math.min(sc * 1.5, fb.h * .6), 1);
           sp.material.opacity = 0.85 * (1 - up * 0.75);
         });
         this.ember.material.opacity = 0.7 + 0.25 * Math.sin(t * 7);

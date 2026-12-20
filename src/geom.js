@@ -2,6 +2,8 @@
 // 单位：米。坐标系：x 向右（房间长），z 向后墙=0、向室内为正（房间进深），y 向上。
 // 所有部件最终表示成"盒子"列表，供三维场景和二维图纸共用。
 import { LAYOUT_DEFAULTS, WALL_NAMES, placeOpenings, roomLayout } from './layout.js';
+import { cooktop } from './appliances.js';
+import { livingPlan } from './living.js';
 
 export const FLUE_TYPES = {
   huidong: {
@@ -225,7 +227,7 @@ export const DEFAULT_PRICES = {
   alarm: 130, rainCap: 80, birdMesh: 25, damper: 60, grate: 60,
   cleanDoor: 40, pot: 120, flashing: 150, fibre: 12, lintel: 45, shelter: 320,
   summerMat: 25, bedding: 90, transport: 0,
-  stoveDoor: null, ashDoor: null, ventCover: null, // 随灶门、通风口尺寸询价
+  stoveDoor: null, ashDoor: null, ventCover: null, heater: null,
   ...Object.fromEntries(Object.entries(FINISH).map(([key, finish]) => ['finish_' + key, finish.price])),
 };
 
@@ -236,6 +238,7 @@ export const DEFAULTS = {
   roomL: 3.6, roomW: 3.3, roomH: 2.8,
   windowW: 1.5, windowH: 1.2,
   ...LAYOUT_DEFAULTS,
+  roomScene: 'off', furnitureSide: 'auto', personSpot: 'kang', showWalk: true,
   outdoorT: 4, outSwing: 3, indoorT: 14, ach: 0.5,
   envelope: 'raw',
   // —— 炕体 ——
@@ -250,7 +253,8 @@ export const DEFAULTS = {
   finish: 'tile',
   // —— 灶与火口 ——
   stovePos: 'in',
-  stoveL: 0.9, stoveW: 0.9,
+  stoveKind: 'single', existingStove: false, stoveHeight: .47, stoveOffset: .15, stoveBack: .75,
+  stoveL: 0.9, stoveW: 0.9, potSize: 'auto',
   inW: 0.24, inH: 0.20, inTopGap: 0.08,
   outW: 0.20, outH: 0.17,
   slope: 0.006,
@@ -287,8 +291,9 @@ export function derive(params) {
   const actual = { ...LAYOUT_DEFAULTS, ...params };
   const layout = roomLayout(actual);
   const p = { ...actual, roomL: layout.roomL, roomW: layout.roomW };
-  const g = { warnings: [], layout };
+  const g = { warnings: [], portWarnings: [], layout };
   const W = (msg) => g.warnings.push(msg);
+  const portWarning = msg => { g.portWarnings.push(msg); W(msg); };
 
   const wallT = p.wallT;
   const partT = p.partT;
@@ -305,18 +310,20 @@ export function derive(params) {
   g.slabBottom = g.yFloor + p.flueH;       // 炕面板底
   g.slabTop = g.slabBottom + p.slabT;
   g.kangH = g.slabTop + p.plasterT + p.finishT;
-  g.stoveH = g.kangH - 0.15;               // 规范：灶台宜低于炕面 100~200mm
+  g.stoveH = p.existingStove || p.stoveKind === 'heater' ? p.stoveHeight : g.kangH - .15;
+  g.stoveWarnings = [];
   g.inTop = g.slabBottom - p.inTopGap;     // 规范：进烟口上檐低于炕面板下表面 50~100mm
   g.inBot = g.inTop - p.inH;
   g.grateY = Math.max(0.06, g.inBot - 0.02); // 炉篦标高 = 灶膛底
+  if (p.existingStove || p.stoveKind === 'heater') g.grateY = Math.min(g.stoveH - .14, g.grateY);
   g.ashDepth = g.grateY;
   g.fireboxTop = g.stoveH - 0.06;
   g.fireboxH = g.fireboxTop - g.grateY;
   g.outTop = g.slabBottom - 0.05;
   g.outBot = g.outTop - p.outH;
 
-  if (g.inBot < 0.08 - DIM_EPS) W(`进火口底标高仅 ${(g.inBot * 1000).toFixed(0)}mm，低于模型参考值 80mm。请复核进火口及灰坑尺寸。`);
-  if (g.fireboxH < 0.18 - DIM_EPS) W(`灶膛净高仅 ${(g.fireboxH * 1000).toFixed(0)}mm，低于模型参考值 180mm。请复核灶台和炉篦标高。`);
+  if (g.inBot < 0.08 - DIM_EPS) portWarning(`进火口底标高仅 ${(g.inBot * 1000).toFixed(0)}mm，低于模型参考值 80mm。请复核进火口及灰坑尺寸。`);
+  if (g.fireboxH < 0.18 - DIM_EPS) portWarning(`灶膛净高仅 ${(g.fireboxH * 1000).toFixed(0)}mm，低于模型参考值 180mm。请复核灶台和炉篦标高。`);
   if (p.inTopGap < 0.05 || p.inTopGap > 0.10) W(`进火口上檐距炕面板底 ${(p.inTopGap * 1000).toFixed(0)}mm，规范要求 50~100mm。`);
 
   // ---------- 平面布局 ----------
@@ -333,21 +340,26 @@ export function derive(params) {
   g.chimOutside = chimOutside;
   const sideL = stoveOut ? 0 : Math.max(p.stoveL, chimLeft ? chimOuter : 0);
   const sideR = chimLeft ? 0 : chimOuter;
+  const offset = p.existingStove && !stoveOut ? p.stoveOffset : 0;
+  const usable = layout.roomL - sideL - sideR - offset;
 
   let kangL = p.kangL;
   if (p.autoKang) {
-    kangL = p.roomL - sideL - sideR;
+    kangL = usable;
     kangL = Math.max(1.4, Math.min(4.2, kangL));
-    if (p.roomL - sideL - sideR < 1.4 - DIM_EPS) W(`房间长 ${p.roomL}m 扣除灶台和烟囱后，炕长只剩 ${(p.roomL - sideL - sideR).toFixed(2)}m，已按 1.4m 取值。建议加大房间或缩小灶台。`);
+    if (usable < 1.4 - DIM_EPS) W(`扣除灶台、墙边空隙和烟囱后，可用墙长 ${usable.toFixed(2)}m，小于最短炕长 1.4m。请重新核对布局。`);
   }
   g.kangL = kangL;
   g.kangW = p.kangW;
-  if (p.kangW > p.roomW - 0.6 + DIM_EPS) W(`炕宽 ${p.kangW}m 过大，房间进深仅 ${p.roomW}m，炕前活动空间不足 0.6m。`);
+  g.maxKangW = +(p.roomW - 0.6).toFixed(2);
+  if (p.kangW > g.maxKangW + DIM_EPS) W(`炕宽 ${p.kangW}m 过大，房间进深仅 ${p.roomW}m，炕前活动空间不足 0.6m。`);
   if (p.kangW < 1.2) W(`炕宽 ${p.kangW}m 偏小，烟道排布困难，建议不小于 1.5m。`);
 
-  const total = sideL + kangL + sideR;
+  const total = offset + sideL + kangL + sideR;
+  // 与自动炕长共用同一组占墙尺寸。灶旁的烟囱与灶共用一段墙，另一端的单独计入。
+  g.wallSpan = { length: layout.roomL, offset, stove: sideL, kang: kangL, chimney: sideR, remaining: layout.roomL - total };
   // 室外灶时炕必须紧贴左墙（否则过墙烟道要横穿房间），右侧多出的空位可放家具
-  g.kangX0 = stoveOut ? 0 : sideL + Math.max(0, (p.roomL - total) / 2);
+  g.kangX0 = stoveOut ? 0 : sideL + (p.existingStove ? offset : Math.max(0, (p.roomL - total) / 2));
   g.kangX1 = g.kangX0 + kangL;
   g.kangZ0 = 0;
   g.kangZ1 = p.kangW;
@@ -369,7 +381,7 @@ export function derive(params) {
   g.riseTotal = p.flueType === 'huidong' ? g.rise1 * 2 : g.rise1;
   g.yFlueMax = g.yFloor + g.riseTotal;
   if (g.slope < 0.005) W(`烟道坡度 ${(g.slope * 1000).toFixed(1)}‰，规范要求不小于 5‰。`);
-  if (g.outBot < g.yFlueMax - DIM_EPS) W(`出烟口底标高 ${(g.outBot * 1000).toFixed(0)}mm 低于烟道最高底面 ${(g.yFlueMax * 1000).toFixed(0)}mm，会形成倒坡积灰。建议减小出烟口高度或加大烟道高度。`);
+  if (g.outBot < g.yFlueMax - DIM_EPS) portWarning(`出烟口底标高 ${(g.outBot * 1000).toFixed(0)}mm 低于烟道最高底面 ${(g.yFlueMax * 1000).toFixed(0)}mm，会形成倒坡积灰。建议减小出烟口高度或加大烟道高度。`);
 
   // ---------- 烟道条数 ----------
   const wantEven = p.flueType === 'huidong';
@@ -417,11 +429,17 @@ export function derive(params) {
   const minZ = chimLeft ? chimOuter : 0;
   if (sz0 < minZ) { sz0 = minZ; inZ = sz0 + p.stoveW / 2; }
   let sz1 = sz0 + p.stoveW;
-  if (sz1 > p.roomW - 0.5) {
+  if (p.existingStove) {
+    sz0 = p.stoveBack;
+    sz1 = sz0 + p.stoveW;
+    inZ = (sz0 + sz1) / 2;
+    if (sz0 < minZ - DIM_EPS) g.stoveWarnings.push('已有灶台和烟囱位置重叠，请核对灶背距离和烟囱位置。');
+  } else if (sz1 > p.roomW - 0.5) {
     sz1 = p.roomW - 0.5;
     sz0 = Math.max(minZ, sz1 - p.stoveW);
     inZ = sz0 + p.stoveW / 2;
-    W(`灶台超出房间活动区，已收至 z=${sz0.toFixed(2)}~${sz1.toFixed(2)}m。`);
+    g.stoveShift = true;
+    W(`灶台超出房间活动区，模型已将灶背调整到距${layout.kangWallName} ${Math.round(sz0 * 100)} 厘米处。`);
   }
   // 室内灶：灶台在炕左墙外侧、房间内；室外灶：灶台在房间左墙外
   g.stoveX1 = stoveOut ? -rw : g.kangX0;
@@ -439,8 +457,8 @@ export function derive(params) {
   g.outZ = Math.min(chimOuter / 2, 0.18);
   g.outZ0 = g.outZ - p.outW / 2;
   g.outZ1 = g.outZ + p.outW / 2;
-  if (p.outW > chimOuter - 0.04 + DIM_EPS) W(`出烟口宽 ${p.outW}m 超过模型可用宽度 ${(chimOuter - 0.04).toFixed(2)}m。`);
-  if (g.outBot < 0.10 - DIM_EPS) W(`出烟口底标高仅 ${(g.outBot * 1000).toFixed(0)}mm，过低易积灰，建议 ≥100mm。`);
+  if (p.outW > chimOuter - 0.04 + DIM_EPS) portWarning(`出烟口宽 ${p.outW}m 超过模型可用宽度 ${(chimOuter - 0.04).toFixed(2)}m。`);
+  if (g.outBot < 0.10 - DIM_EPS) portWarning(`出烟口底标高仅 ${(g.outBot * 1000).toFixed(0)}mm，过低易积灰，建议 ≥100mm。`);
 
   // 烟囱位置
   if (chimOutside) { g.chimX0 = -(rw + chimOuter); g.chimX1 = -rw; }
@@ -641,16 +659,17 @@ export function derive(params) {
     add('stoveFrontB', 'stove', 'brick', g.fbX0, sx1, g.fireboxTop, g.stoveH, g.fbZ1, g.stoveZ1);
     add('stoveFrontC', 'stove', 'brick', g.fbX0, sx1, g.grateY, g.grateY + 0.04, g.fbZ1, g.stoveZ1);
   }
+  // 通常由炕侧面遮住灶膛。实测灶台高出炕面或伸出炕前沿时，补上外露部分的示意外壳。
+  if (!stoveOut && (p.existingStove || p.stoveKind === 'heater')) {
+    add('stoveUpperSide', 'stove', 'brick', sx1 - .02, sx1, g.kangH, g.fireboxTop, g.fbZ0, Math.min(g.fbZ1, g.kangZ1));
+    add('stoveOuterSide', 'stove', 'brick', sx1 - .02, sx1, 0, g.fireboxTop, Math.max(g.fbZ0, g.kangZ1), g.fbZ1);
+  }
   // 炉篦
   add('grate', 'grate', 'iron', g.fbX0, g.fbX1, g.grateY - 0.02, g.grateY, g.fbZ0, g.fbZ1);
-  // 灶面板（留锅孔）
-  const potR = Math.min(0.26, (g.fbX1 - g.fbX0) / 2 - 0.03);
-  const potX = (g.fbX0 + g.fbX1) / 2, potZ = (g.fbZ0 + g.fbZ1) / 2;
-  g.pot = { x: potX, z: potZ, r: potR };
-  add('stoveTopA', 'stove', 'mortar', g.stoveX0, sx1, g.stoveH - 0.06, g.stoveH, g.stoveZ0, potZ - potR);
-  add('stoveTopB', 'stove', 'mortar', g.stoveX0, sx1, g.stoveH - 0.06, g.stoveH, potZ + potR, g.stoveZ1);
-  add('stoveTopC', 'stove', 'mortar', g.stoveX0, potX - potR, g.stoveH - 0.06, g.stoveH, potZ - potR, potZ + potR);
-  add('stoveTopD', 'stove', 'mortar', potX + potR, sx1, g.stoveH - 0.06, g.stoveH, potZ - potR, potZ + potR);
+  if (p.stoveKind === 'heater') {
+    for (const b of B) if (b.group === 'stove') b.mat = 'iron';
+  }
+  cooktop(p, g, add);
   // 灶门 / 灰坑门
   for (const [id, bottom, top] of [['fireDoor', g.grateY + 0.04, g.fireboxTop], ['ashDoor', 0.02, g.grateY - 0.03]]) {
     if (p.stoveFacing === 'side') {
@@ -707,14 +726,20 @@ export function derive(params) {
   // 穿过喉眼的可用缝隙后才横向分烟，以免从进火口直穿分烟板。
   const splitters = B.filter(b => b.group === 'partition' && b.wedge);
   const firstSupply = chimLeft ? half : 0;
-  const entryZ = inletCenter(Math.max(g.fbZ0, g.portZ0, g.channels[firstSupply].z0),
-    Math.min(g.fbZ1, g.portZ1, g.inZ1), splitters);
+  const entryStart = Math.max(g.fbZ0, g.portZ0, g.channels[firstSupply].z0);
+  const entryEnd = Math.min(g.fbZ1, g.portZ1, g.inZ1);
+  const entryZ = inletCenter(entryStart, entryEnd, splitters);
   const entryFloor = Math.max(g.grateY, g.yFloor, g.inBot);
   const entryCeiling = Math.min(g.fireboxTop, g.inTop);
   g.flow = [];
   g.smokeRoutes = [];
   // 清扫口通风绕过进火口，但与烟气共用出烟口。贴合时不能把浮点误差当成缝隙。
   const inletBlocked = entryZ === null || entryCeiling - entryFloor <= DIM_EPS;
+  g.inlet = { blocked: inletBlocked, overlap: Math.max(0, entryEnd - entryStart) };
+  if (!inletBlocked && g.inlet.overlap < p.inW - DIM_EPS) {
+    g.stoveWarnings.push('进火口只有一部分对准炕下烟道，请复核灶台进深、炕宽和开口位置。');
+  }
+  g.warnings.push(...g.stoveWarnings);
   const outletBlocked = g.outTop - g.yFlueMax <= DIM_EPS;
   const inletReason = inletBlocked ? '进火口没有贯通净空' : '';
   const outletReason = outletBlocked ? '出烟口没有贯通净空' : '';
@@ -797,6 +822,7 @@ export function derive(params) {
     throatLen: g.throatLen, outPortLen: g.outPortLen,
   };
 
+  g.living = livingPlan(p, g);
   return g;
 }
 

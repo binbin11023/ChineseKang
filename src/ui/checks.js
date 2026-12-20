@@ -1,4 +1,6 @@
+import { siteInfo, siteProgress } from '../siteRecords.js';
 import { $ } from './dom.js';
+import { issueAdvice } from './advice.js';
 
 export function renderWarnings(state, geometry) {
   const w = state.g.warnings;
@@ -12,19 +14,30 @@ export function renderWarnings(state, geometry) {
 
 export const CHECK_LABELS = { ok: '自动通过', warn: '需调整', site: '需现场确认', info: '计算参考' };
 
-export function checkSummary(checks) {
+export function checkSummary(checks,state) {
   return ['ok', 'warn', 'site'].map(level =>
-    `${checks.filter(c => c.level === level).length} 项${CHECK_LABELS[level]}`
+    level === 'site' && state ? siteProgress(state).title : `${checks.filter(c => c.level === level).length} 项${CHECK_LABELS[level]}`
   ).join(' · ');
 }
 
 export const CO_NOTE = '一氧化碳无色无味。睡前要确认燃料完全燃尽、余火熄灭，保持通风和排烟通畅。不能凭看不见明火或没有烟味判断安全。';
 export const REVIEW_NOTE = '本工具不检测一氧化碳或实际排烟。施工和使用前，请专业人员现场复核通风、烟道气密性和报警器布置，按产品说明安装并测试报警器。';
 
+export function siteDetail(state,check) {
+  const info = siteInfo(state,check.siteKey);
+  const text = info.record ? info.lines.join(' · ') : check.value;
+  return { label: info.record ? info.label : CHECK_LABELS.site,
+    value: text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;') };
+}
+
 export function tabChecks(state) {
   const { r, g } = state;
   const checks = ['warn', 'site', 'info', 'ok'].flatMap(level => r.checks.filter(c => c.level === level));
   return `
+  <div class="card review-entry">
+    <h3>方案检查 <span class="tag">${checkSummary(r.checks,state)}</span></h3>
+    <button class="primary" data-open-review aria-haspopup="dialog">${checks.some(c => c.level === 'warn') ? '看调整建议与一键优化' : '查看复核清单'}</button>
+  </div>
   <div class="safety">
     <h3>⚠️ 安全须知（先看这一段）</h3>
     <ul class="note-list">
@@ -37,12 +50,15 @@ export function tabChecks(state) {
     </ul>
   </div>
   <div class="card">
-    <h3>设计校验 <span class="tag">${checkSummary(r.checks)}</span></h3>
-    ${checks.map((c) => `<div class="check ${c.level}">
+    <h3>设计校验</h3>
+    ${checks.map((c) => {
+      const { label, value } = c.level === 'site' ? siteDetail(state,c) : { label: CHECK_LABELS[c.level], value: c.value };
+      return `<div class="check ${c.level}">
       <div class="ic" aria-hidden="true">${{ ok: '✔', warn: '⚠', site: '◇', info: 'ⓘ' }[c.level]}</div>
-      <div><div class="t">${c.title} · ${CHECK_LABELS[c.level]}</div><div class="v">${c.value}</div><div class="r">${c.req}</div></div>
-      <div class="n">${c.note}</div>
-    </div>`).join('')}
+      <div><div class="t">${c.title} · ${label}</div><div class="v">${value}</div><div class="r">${c.req}</div></div>
+      <div class="n">${c.level === 'warn' ? issueAdvice(state, c).tip : c.note}</div>
+    </div>`;
+    }).join('')}
   </div>
   <div class="card">
     <h3>计算依据</h3>

@@ -2,9 +2,10 @@
 import { loadParams } from './params.js';
 import { loadState, saveState } from './session.js';
 import { createUpdates } from './updates.js';
-import { planSVG } from './draw.js';
+import { renderFallback } from './ui/drawings.js';
 import { $, $$, toast } from './ui/dom.js';
 import { initForm } from './ui/form.js';
+import { initQuick } from './ui/quick.js';
 import { createScene, initToolbar } from './ui/toolbar.js';
 import { initLesson } from './ui/lesson.js';
 import { initFiles } from './ui/files.js';
@@ -15,13 +16,14 @@ import { renderWarnings } from './ui/checks.js';
 function init() {
   const state = loadState(toast);
   const updates = createUpdates(state, render);
-  const { syncForm, applyDimension } = initForm(state, updates);
+  const { syncForm, applyDimension, change, revealField } = initForm(state, updates);
   const scene3d = createScene();
   const tabs = initTabs(state, scene3d, updates, saveStore);
   const toolbar = scene3d && initToolbar(state, scene3d, applyDimension, key => lesson.setSeason(key));
   const lesson = initLesson(state, scene3d, toolbar, tabs.renderTab, saveStore);
-  const exportAs = initFiles(state, scene3d, updates, syncForm, lesson.pauseBuild);
-  tabs.bindActions({ lesson, exportAs, syncForm });
+  const { exportAs, openProjects } = initFiles(state, scene3d, updates, syncForm, lesson.pauseBuild, () => quick.showResult());
+  const showSheet = tabs.bindActions({ lesson, exportAs, syncForm });
+  const quick = initQuick({ state, updates, change, revealField, scene3d, toolbar, lesson, tabs, showSheet, openProjects });
   initPrint(state, updates);
 
   function saveStore() {
@@ -36,17 +38,19 @@ function init() {
       lesson.restoreStep();
       toolbar.syncSceneControls();
     } else if (geometry) {
-      $('#fallbackPlan').innerHTML = planSVG(state.p, state.g);
+      renderFallback(state);
     } else if (simulation && scene3d) {
       scene3d.updateSimulation(state.r.sim.statK.avg);
       if (scene3d.state.heat) toolbar.updateHeatNow();
     }
     if (simulation) renderWarnings(state, geometry);
-    tabs.renderTab();
+    if (quick.active) quick.render();
+    else tabs.renderTab();
   }
 
   function applyHash(initial = false) {
     const q = new URLSearchParams(location.hash.slice(1));
+    if (!initial && location.hash) quick.openFull();
     let changed = false;
     if (q.has('p')) {
       let params;
@@ -54,6 +58,9 @@ function init() {
       catch { toast('链接中的设计参数无效，已保留当前方案'); }
       if (params && typeof params === 'object' && !Array.isArray(params)) {
         state.p = loadParams(params, state.p);
+        state.otherStove = null;
+        state.siteRecords = {};
+        state.otherSiteRecords = {};
         syncForm();
         changed = true;
       }

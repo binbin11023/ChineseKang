@@ -78,8 +78,10 @@ export function initLesson(state, scene3d, toolbar, renderTab, saveStore) {
 
   // ================= 从零搭建 =================
   const BUILD_STEP_SECONDS = 5.5;
+  let returnToDesign = null;
 
-  function startBuild() {
+  function startBuild(onExit = null) {
+    returnToDesign = onExit;
     beginLesson();
     state.build.on = true;
     $('#stepBar').hidden = true;
@@ -103,6 +105,12 @@ export function initLesson(state, scene3d, toolbar, renderTab, saveStore) {
     $('#btnBuild span').textContent = '从零开始搭建';
     scene3d.setBuildMode(false);
     endLesson();
+    if (returnToDesign) {
+      const done = returnToDesign;
+      returnToDesign = null;
+      done();
+      return;
+    }
     renderTab();
     toast('已退出搭建模式');
   }
@@ -132,7 +140,7 @@ export function initLesson(state, scene3d, toolbar, renderTab, saveStore) {
   function buildTrack() {
     const el = $('#bbTrack');
     if (el.childElementCount) return;
-    el.innerHTML = STEPS.map((s, i) => `<button class="bb-dot" data-i="${i}" title="第 ${i + 1} 步 · ${s.title}"><i></i><span>${i + 1}</span></button>`).join('');
+    el.innerHTML = STEPS.map((s, i) => `<button class="bb-dot" data-i="${i}" title="第 ${i + 1} 步 · ${resolveStep(s, state.p).title}"><i></i><span>${i + 1}</span></button>`).join('');
     for (const d of $$('.bb-dot', el)) {
       d.addEventListener('click', () => {
         setBuildPlaying(false);
@@ -170,9 +178,9 @@ export function initLesson(state, scene3d, toolbar, renderTab, saveStore) {
     toolbar.markView(view.cam);
 
     $('#bbNo').textContent = `第 ${i + 1}/${STEPS.length} 步`;
-    $('#bbTitle').textContent = `${s.title} · ${s.dur}`;
+    $('#bbTitle').textContent = returnToDesign ? s.title : `${s.title} · ${s.dur}`;
     const names = buildNewNames(STEPS[i].id);
-    $('#bbNew').textContent = names.length ? `本步砌出：${names.join('、')}` : '本步不新增部件（检查 / 烘炕 / 使用）';
+    $('#bbNew').textContent = returnToDesign || (s.id === 'stove' && (state.p.existingStove || state.p.stoveKind === 'heater')) ? s.goal : names.length ? `本步砌出：${names.join('、')}` : '本步不新增部件（检查 / 烘炕 / 使用）';
     $('#bbPrev').disabled = i === 0;
     $('#bbNext').textContent = i === STEPS.length - 1 ? '完成' : '下一步 →';
     for (const d of $$('#bbTrack .bb-dot')) {
@@ -184,7 +192,7 @@ export function initLesson(state, scene3d, toolbar, renderTab, saveStore) {
     else if (!state.build.playing) $('#bbPlay').textContent = '▶ 继续播放';
     if (!restoring) {
       toolbar.syncSceneControls();
-      if (state.tab === 'steps' || state.tab === 'season') renderTab();
+      if (!returnToDesign && (state.tab === 'steps' || state.tab === 'season')) renderTab();
     }
   }
 
@@ -245,7 +253,7 @@ export function initLesson(state, scene3d, toolbar, renderTab, saveStore) {
 
   return {
     gotoStep, selectStep, setSeason, restoreStep,
-    toggleBuild: () => state.build.on ? exitBuild() : startBuild(),
+    toggleBuild: onExit => state.build.on ? exitBuild() : startBuild(onExit),
     pauseBuild: () => { if (state.build.playing) setBuildPlaying(false); },
   };
 }

@@ -12,11 +12,11 @@ import { tabSeason, tabLocal } from './guide.js';
 
 // 每个页签只保留最近一次的节点。只挂载当前页，防止隐藏的图纸、表格参与布局。
 const panels = {
-  overview: { html: tabOverview, deps: s => [s.r.sim, s.calibration, s.p.slabType] },
-  checks: { html: tabChecks, deps: s => [s.r.checks] },
+  overview: { html: tabOverview, deps: s => [s.r.sim, s.calibration, s.p.slabType, s.siteRecords] },
+  checks: { html: tabChecks, deps: s => [s.r.checks, s.siteRecords] },
   bom: { html: tabBom, deps: s => [s.r.cost] },
   draw: { html: tabDraw, deps: s => [s.g, s.p.slabType] },
-  steps: { html: tabSteps, deps: s => [s.step, s.done, s.build.on, s.p.climate, s.p.stovePos] },
+  steps: { html: tabSteps, deps: s => [s.step, s.done, s.build.on, s.p.climate, s.p.stovePos, s.p.stoveKind, s.p.existingStove] },
   season: { html: tabSeason, deps: (s, scene) => [
     scene?.state.season ?? s.season, s.build.on, s.p.climate, s.p.feedKg, s.p.burnH, s.p.burns,
   ] },
@@ -133,7 +133,8 @@ export function initTabs(state, scene3d, updates, saveStore) {
       $('.no', card).textContent = done ? '✓' : state.step + 1;
       saveStore();
     });
+    return showSheet;
   }
 
-  return { renderTab, bindActions };
+  return { renderTab, bindActions, select };
 }
