@@ -5,7 +5,7 @@ import { $ } from './dom.js';
 import { icon } from './quickGraphics.js';
 import { openings, plainIssue } from './quickPlan.js';
 import { cm, kangLengthNote, stoveDimensions, stoveFit } from '../stove.js';
-import { potLabel, stoveLabel } from '../appliances.js';
+import { potLabel, stoveLabel, stoveSizeKeys, stoveReadings } from '../appliances.js';
 import { livingLabel } from '../living.js';
 import { siteProgress } from '../siteRecords.js';
 import { issueAdvice } from './advice.js';
@@ -26,6 +26,8 @@ export function summaryData(state) {
   const kang = `${KANG_TYPES[p.type].name}靠${g.layout.kangWallName} · ${+g.kangL.toFixed(2)} × ${p.kangW} 米`;
   const stove = `${p.existingStove ? '' : '新建'}${stoveLabel(p)} · ${g.stoveOut ? '室外灶 · ' + g.layout.stoveWallName + '外' : '室内靠' + g.layout.stoveWallName}`;
   const stoveSize = stoveDimensions(p, g);
+  const entered = stoveReadings(p,state.stoveReadings);
+  const unfilled = p.existingStove ? stoveSizeKeys(p).filter(key => !entered[key]) : [];
   const stoveDetail = `灶口朝${g.layout.facingName} · ${potLabel(g)}`;
   const wallDistances = p.existingStove ? [
     !g.stoveOut && `灶侧到${g.layout.stoveWallName} ${cm(p.stoveOffset)} 厘米`,
@@ -42,19 +44,20 @@ export function summaryData(state) {
   const progress = siteProgress(state);
   const siteItems = site.map(c => c.siteKey === 'roof' ? '请师傅量烟囱口与屋脊的高差' :
     c.siteKey === 'air' ? '检查通风、烟道密封和一氧化碳报警器' : c.title);
-  return { room, dimensions, kang, stove, stoveSize, stoveDetail, wallDistances, lengthNote, needsFit, needsReview,
+  return { room, dimensions, kang, stove, stoveSize, stoveDetail, wallDistances, lengthNote, needsFit, needsReview, unfilled,
     doors: openings(g), temperatures, price, conditions, pending, review, site, siteItems, progress, issues };
 }
 
 export function renderSummary(state) {
   const data = summaryData(state);
-  const { room, kang, stove, stoveSize, stoveDetail, wallDistances, price, temperatures } = data;
+  const { room, kang, stove, stoveSize, stoveDetail, wallDistances, price, temperatures, unfilled } = data;
   const extra = value => value ? `<small>${value}</small>` : '';
   const scope = state.p.existingStove ? '已有灶不重复计价，改接另计' :
     state.p.stoveKind === 'heater' && state.r.bom.some(i => i.key === 'heater' && i.price === null) ? '取暖炉整机需另询价' : '';
   const rows = [
     ['房间', room, 'data-go="0"'], ['火炕', kang, 'data-go="1"'],
-    ['灶台', stove + extra('长 × 深 × 高　' + stoveSize) + extra(wallDistances) + extra(stoveDetail), 'data-stove-edit aria-haspopup="dialog"'],
+    ['灶台', stove + extra('长 × 深 × 高　' + stoveSize) + extra(wallDistances) + extra(stoveDetail) +
+      (unfilled.length ? `<small class="stove-pending">还有 ${unfilled.length} 项待量，点此补填</small>` : ''), 'data-stove-edit aria-haspopup="dialog"'],
     ['实景', state.g.living ? livingLabel(state.g) : '摆家具，查看通道', 'data-living-edit aria-haspopup="dialog"'],
     ['模拟日均温', temperatures, 'data-detail="overview"'],
     [totalLabel(state.r.cost), price + extra(scope), 'data-detail="bom"'],

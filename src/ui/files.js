@@ -5,7 +5,7 @@ import { normalizeSnapshot } from '../session.js';
 import { measurementCSV } from '../calibration.js';
 import { initProjects } from '../projects.js';
 import { stoveDimensions } from '../stove.js';
-import { stoveLabel, potLabel } from '../appliances.js';
+import { stoveLabel, potLabel, stoveReadings } from '../appliances.js';
 import { livingLabel } from '../living.js';
 import { SHEETS } from './drawings.js';
 import { summaryImage } from './summaryImage.js';
@@ -72,13 +72,15 @@ function bindImport(loadSnapshot) {
 export function initFiles(state, scene3d, updates, syncForm, pauseBuild, showResult) {
   function getSnapshot() {
     updates.flush();
-    return structuredClone({ params: state.p, siteRecords: state.siteRecords, calibration: state.calibration, done: [...state.done] });
+    return structuredClone({ params: state.p, stoveReadings: stoveReadings(state.p, state.stoveReadings),
+      siteRecords: state.siteRecords, calibration: state.calibration, done: [...state.done] });
   }
 
-  function loadSnapshot({ params, siteRecords = {}, calibration = null, done = [] }, message) {
+  function loadSnapshot({ params, stoveReadings = {}, siteRecords = {}, calibration = null, done = [] }, message) {
     clearLinkParam('p');
     state.p = structuredClone(params);
     state.otherStove = null;
+    state.stoveReadings = structuredClone(stoveReadings);
     state.siteRecords = structuredClone(siteRecords);
     state.otherSiteRecords = {};
     state.calibration = structuredClone(calibration);

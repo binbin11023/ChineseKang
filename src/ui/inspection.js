@@ -81,6 +81,7 @@ export function initInspection({ state, scene3d, preview, toolbar, lesson, edit,
   $('#inspectWide').hidden = $('#inspectReset').hidden = planOnly;
   $('#inspectPlan').hidden = !!model;
   $('#inspectPins').hidden = planOnly;
+  if (matchMedia('(pointer: coarse)').matches) $('#inspectGesture').textContent = '单指旋转 · 双指缩放';
   if (planOnly) {
     $('#inspectGesture').textContent = '当前使用平面图，请对照图解核对';
     $('#inspectModelTitle').textContent = '房间平面图';
@@ -158,6 +159,7 @@ export function initInspection({ state, scene3d, preview, toolbar, lesson, edit,
         button.onclick = () => {
           const previous = undo;
           undo = null;
+          state.stoveReadings = previous.entered;
           apply(previous.item,previous.patch,previous.records,'已撤销本次填写，已重新检查。');
         };
         notice.append(button);
@@ -199,9 +201,12 @@ export function initInspection({ state, scene3d, preview, toolbar, lesson, edit,
     show(items.indexOf(current),message);
     details.focus({preventScroll:true});
   }
-  function commit(item, { patch = {}, record }) {
+  function commit(item, { patch = {}, record, entered }) {
     const before = Object.fromEntries(Object.keys(patch).map(k => [k,state.p[k]]));
-    undo = record || Object.keys(patch).length ? { item, patch:before, records:state.siteRecords } : null;
+    const added = entered && Object.keys(entered).some(k => state.stoveReadings[k] !== entered[k]);
+    undo = record || added || Object.keys(patch).length ?
+      { item, patch:before, records:state.siteRecords, entered:state.stoveReadings } : null;
+    if (entered) state.stoveReadings = entered;
     const records = record ? { ...state.siteRecords, [item.topic]:record } : state.siteRecords;
     apply(item,patch,records);
   }
@@ -249,19 +254,23 @@ export function initInspection({ state, scene3d, preview, toolbar, lesson, edit,
     if (dialog.open && !applying) close();
     return items;
   }
-  function overview() {
+  function overview(data) {
     preview?.showChecks(items,open);
     const site = items.filter(i => i.kind === '现场确认');
     const progress = siteProgress(state);
     const follow = $('#quickFollow');
-    follow.hidden = !progress.started;
-    if (progress.started) {
-      const outstanding = progress.entries.find(e => ['issue','review'].includes(e.status)) ||
+    follow.hidden = !progress.started && data.needsReview;
+    if (!follow.hidden) {
+      const outstanding = progress.entries.find(e => !e.record) ||
+        progress.entries.find(e => ['issue','review'].includes(e.status)) ||
         progress.entries.find(e => e.status === 'pending');
       const topic = outstanding || progress.entries[0];
-      const action = !outstanding ? '查看记录' : progress.attention ? `${progress.attention} 项待处理` : '继续核对';
+      const action = !progress.started ? '逐项记录' : !outstanding ? '查看记录' :
+        !outstanding.record ? '继续记录' : progress.attention ? `${progress.attention} 项待处理` : '继续核对';
       follow.classList.toggle('pending', !!progress.attention);
-      follow.innerHTML = `<span>现场已记录 ${progress.recorded}/${progress.total}</span><b>${action}${icon('arrow')}</b>`;
+      const remaining = progress.attention && !outstanding?.record ? ` · ${progress.attention} 项待处理` : '';
+      const status = progress.started ? `现场已记录 ${progress.recorded}/${progress.total}${remaining}` : `${progress.total} 项需师傅现场核对`;
+      follow.innerHTML = `<span>${status}</span><b>${action}${icon('arrow')}</b>`;
       follow.onclick = () => open(site.find(item => item.topic === topic.topic).key);
     }
     $('#quickChecks').innerHTML = `<b>${progress.title}</b>${site.map((item,i) =>

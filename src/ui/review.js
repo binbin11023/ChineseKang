@@ -23,7 +23,7 @@ function proposal(state, plan, applied) {
   return `<div class="proposal">
     <b>${head}${remaining ? `，另有 ${remaining} 项要手动核对` : ''}</b>
     ${changeRows(changes)}
-    <p>${state.p.existingStove ? '保留已有灶实测值。' : ''}${scope}</p>
+    <p>${state.p.existingStove ? '已有灶尺寸不变。' : ''}${scope}</p>
   </div>`;
 }
 
@@ -52,7 +52,7 @@ function diagnosis(state, data, plan, applied, items) {
   const group = (label, items, ok) => items.length ?
     `<h4>${label}</h4><ul class="advice-list">${items.map(item => renderItem(item, ok)).join('')}</ul>` : '';
   return `${plan ? proposal(state, plan, applied) :
-    manual.length ? `<p class="manual-note">${state.p.existingStove ? '已保留灶台实测值。' : ''}请按下面的提示核对，改完会自动复查。</p>` : ''}
+    manual.length ? `<p class="manual-note">${state.p.existingStove ? '已保留灶台尺寸。' : ''}请按下面的提示核对，改完会自动复查。</p>` : ''}
     ${group(plan ? '还需要手动核对' : '建议这样调整', manual, false)}
     ${group(applied ? '优化前后对比' : '预计变化', resolved, true)}`;
 }
@@ -90,7 +90,7 @@ export function initReview({ state, updates, change, edit, openFull, inspection 
     const title = previous ? `已优化 ${plan.fixed.length} 项${left ? `，还有 ${left} 项待调整` : '，已重新检查'}` :
       plan ? `${left} 项需调整${plan.left.length ? ` · 可优化 ${plan.fixed.length} 项` : ''}` : `${left || 1} 项需手动核对`;
     const hint = previous ? left ? reason : `${data.progress.title}${adjustable(plan) ? '，请勿按模拟值烧火' : ''}` :
-      plan ? (adjustable(plan) ? simulationOnly : state.p.existingStove ? '保留已有灶实测值，优化后可以撤销。' : '只调整图中布局，优化后可以撤销。') : reason;
+      plan ? (adjustable(plan) ? simulationOnly : state.p.existingStove ? '已有灶尺寸不变，优化后可以撤销。' : '只调整图中布局，优化后可以撤销。') : reason;
     quick.classList.toggle('applied', !!previous && !left);
     $('#adviceStatus').innerHTML = `<b>${icon(previous && !left ? 'check' : 'shield')}${title}</b>
       ${!previous && plan && reason ? `<p>${reason}${left > 1 && !plan.left.length ? '等问题可一起优化' : ''}</p>` : ''}

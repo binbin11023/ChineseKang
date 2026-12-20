@@ -1,4 +1,5 @@
 import { AIR_PARTS, PORT_FIELDS, SITE_STATES, SITE_NOTE_MAX, siteInfo, siteProgress, siteRecord } from '../siteRecords.js';
+import { stoveReadings, stoveSizeKeys } from '../appliances.js';
 import { measurementFields, measurementTrial, readMeasurement, readingField, trialSize } from '../measurements.js';
 import { cm } from '../stove.js';
 import { $, $$ } from './dom.js';
@@ -118,6 +119,7 @@ export function initInspectionEntry(state, commit) {
   const dialog = $('#inspectDlg'), form = $('#inspectEntry'), apply = $('#inspectApply');
   const result = $('#inspectFeedback'), picture = $('#entryPicture'), body = $('#entryBody');
   let item, fields, site, dirty, timer, title;
+  const touched = new Set();
   const picker = $('#inspectPicker'), jump = $('#entryJump');
   function checkScroll() {
     if (form.hidden) return;
@@ -145,6 +147,17 @@ export function initInspectionEntry(state, commit) {
         const pot = form.elements.potSize;
         if (pot) pot.options[0].text = `${trial.p.existingStove ? '暂估' : '自动'} ${trial.g.pot.autoCm} 厘米`;
         data = { patch, ...describeTrial(item,state,trial,patch) };
+        if (state.p.existingStove) {
+          const entered = stoveReadings(trial.p,state.stoveReadings,[...touched]);
+          for (const key of stoveSizeKeys(state.p)) {
+            const tag = form.elements[key]?.closest('label')?.querySelector('.reading-tag');
+            if (tag) {
+              tag.textContent = entered[key] ? '已填' : '待量';
+              tag.toggleAttribute('data-filled',!!entered[key]);
+            }
+          }
+          data.entered = entered;
+        }
       }
       result.textContent = data.message;
       result.dataset.tone = data.warn ? 'warn' : 'ok';
@@ -160,6 +173,7 @@ export function initInspectionEntry(state, commit) {
     item = entry;
     site = entry.kind === '现场确认';
     dirty = false;
+    touched.clear();
     form.hidden = result.hidden = false;
     dialog.classList.add('recording');
     title = picker.selectedOptions[0].text;
@@ -176,6 +190,9 @@ export function initInspectionEntry(state, commit) {
         item.topic === 'size' && !state.p.existingStove ? '填试摆尺寸，灶背位置随布局计算。' :
           '只改量过的数字，其余保留方案值。';
       body.innerHTML = `<p>${hint}</p><div class="reading-grid">${fieldsHTML(fields)}</div>`;
+      if (state.p.existingStove) for (const key of stoveSizeKeys(state.p)) {
+        form.elements[key]?.closest('.reading-value')?.insertAdjacentHTML('beforebegin','<small class="reading-tag"></small>');
+      }
       apply.textContent = '应用并复查';
     }
     form.scrollTop = 0;
@@ -191,8 +208,9 @@ export function initInspectionEntry(state, commit) {
     form.hidden = result.hidden = true;
     dirty = false;
   }
-  form.oninput = () => {
+  form.oninput = event => {
     dirty = true;
+    touched.add(event.target.name);
     clearTimeout(timer);
     if (site || apply.disabled || document.activeElement?.tagName === 'SELECT') preview();
     else timer = setTimeout(preview,160);

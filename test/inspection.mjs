@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULTS, derive } from '../src/geom.js';
 import { compute } from '../src/calc.js';
-import { measuredStove, stovePreset, STOVE_KINDS } from '../src/appliances.js';
+import { measuredStove, stovePreset, STOVE_KINDS, stoveReadings, stoveSizeKeys } from '../src/appliances.js';
 import { presetParams } from '../src/params.js';
 import { inspectionItems } from '../src/inspection.js';
 import { summaryData } from '../src/ui/quickResult.js';
@@ -18,6 +18,25 @@ function design(params) {
   const p = { ...DEFAULTS, ...params }, g = derive(p);
   return { p, g, r:compute(p,g) };
 }
+
+test('已有灶预填值不算已填，贴墙填 0 和与预填相同的读数可保存，换墙后只重核墙距', () => {
+  const current = design({ existingStove:true, stoveOffset:0, stoveBack:0 });
+  const { p } = current;
+  const keys = stoveSizeKeys(p);
+  assert.equal(keys.length,5);
+  assert.deepEqual(summaryData(current).unfilled,keys);
+  const readings = stoveReadings(p,{},keys);
+  const snapshot = normalizeSnapshot({params:p, stoveReadings:readings});
+  assert.deepEqual(snapshot.stoveReadings,readings);
+  assert.deepEqual(summaryData({...current,stoveReadings:readings}).unfilled,[]);
+  assert.deepEqual(Object.keys(stoveReadings({...p,kangWall:'front'},readings)),keys.slice(0,3));
+  assert.deepEqual(Object.keys(stoveReadings({...p,stovePos:'out'},readings)),keys.slice(0,3));
+  assert.deepEqual(stoveSizeKeys({...p,stovePos:'out'}),keys.filter(k => k!=='stoveOffset'));
+  assert.deepEqual(stoveReadings({...p,stoveKind:'double'},readings),{});
+  assert.deepEqual(stoveReadings({...p,existingStove:false},readings),{});
+  assert.deepEqual(Object.keys(stoveReadings({...p,stoveW:1.17},readings)), keys.filter(k=>k!=='stoveW'));
+  assert.deepEqual(normalizeSnapshot({params:p,stoveReadings:{stoveL:1,other:true}}).stoveReadings,{});
+});
 function checked(state, proposed = []) {
   const data = summaryData(state), items = inspectionItems(state,data,proposed);
   const expected = data.review.filter(c => !proposed.some(other => c.rawTitle === other.title)).length;

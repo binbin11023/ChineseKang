@@ -8,7 +8,8 @@ import { icon } from './quickGraphics.js';
 import { simplePlan, plainIssue } from './quickPlan.js';
 import { quoteMoney, totalLabel } from './quotes.js';
 import { stovePicture } from './stovePicture.js';
-import { STOVE_KINDS, otherSetup, setupKeys, stoveSetup, stovePreset } from '../appliances.js';
+import { STOVE_KINDS, otherSetup, setupKeys, stoveSetup, stovePreset, stoveSizeKeys, stoveReadings } from '../appliances.js';
+import { bindStoveGuide, stoveMeasureHint } from './stoveGuide.js';
 
 const dimensions = { stoveL: '灶长', stoveW: '进深', stoveHeight: '灶高', stoveOffset: '侧面距墙', stoveBack: '灶背距墙' };
 
@@ -69,7 +70,17 @@ export function initStove(state, updates, change) {
   const dialog = $('#stoveDlg');
   const sizeInputs = {};
   const invalid = new Map();
-  let draft, geometry, mode, other, kinds, undo;
+  let draft, geometry, mode, other, kinds, undo, entered;
+  const guide = bindStoveGuide(patch => {
+    fillSizes(patch);
+    $('#stoveSizes').scrollIntoView({block:'nearest'});
+  });
+  const measure = key => guide(draft, sizeInputs, stoveReadings(draft,entered), key);
+  $('#stoveGuide').onclick = () => measure();
+  function fillSizes(patch,note) {
+    if (draft.existingStove) entered = stoveReadings({ ...draft, ...patch },entered,Object.keys(patch));
+    update(patch,note);
+  }
   let editing = null;
   const location = $('#stoveLocation'), placement = $('#stovePlacement');
   const locationAction = document.createElement('b');
@@ -103,14 +114,7 @@ export function initStove(state, updates, change) {
     for (const button of $$('[data-stove-view]')) button.setAttribute('aria-pressed', button.dataset.stoveView === mode);
     $('#stovePicture').dataset.view = mode;
     $('#stovePicture').innerHTML = mode === 'detail' ? stovePicture(p, g) : simplePlan(p, g, { measureStove: true });
-    const measure = {
-      stoveL: `顺着${g.layout.kangWallName}量，从灶台一端量到另一端。`,
-      stoveW: '从灶台背面量到前沿，量灶台本身，不含墙边空隙。',
-      stoveHeight: '从地面量到灶台顶面，不含锅和锅盖。',
-      stoveOffset: `量绿线，从灶台外侧量到${g.layout.stoveWallName}，贴墙填 0。`,
-      stoveBack: `量蓝线，从灶台背面量到${g.layout.kangWallName}，贴墙填 0。`,
-    };
-    $('#stoveCaption').textContent = editing ? measure[editing] : mode === 'detail'
+    $('#stoveCaption').textContent = editing ? stoveMeasureHint(p,editing) : mode === 'detail'
       ? p.existingStove || p.stoveKind === 'heater' ? `高度从地面量到台面。当前炕高 ${cm(g.kangH)} 厘米。`
         : `模型中灶高 ${cm(g.stoveH)} 厘米，比炕面低 ${cm(g.kangH - g.stoveH)} 厘米。`
       : g.inlet.blocked ? '红叉表示进火口受阻，请核对灶台位置。' : p.existingStove ?
@@ -131,21 +135,31 @@ export function initStove(state, updates, change) {
     $('#stoveExamples').hidden = p.existingStove || p.stoveKind !== 'single';
     $('.stove-pot').hidden = !g.pots.length;
     $('.stove-pot span').textContent = g.pots.length === 2 ? '每口锅直径' : '锅口直径';
-    $('#kindTip').textContent = p.existingStove ? '把预填值换成实测数。点数字看量法，贴墙填 0。' :
-      ({ single: '先选个灶台大小，也可以自己填尺寸。', double: '两口同样大的锅并排放，下面填一口锅的直径。', large: '适合一口大锅。量锅口最宽处，选下方的直径。', heater: '只取暖，不配锅。炉子整机另询价。' })[p.stoveKind];
+    const filled = stoveReadings(p,entered);
+    const count = Object.keys(filled).length, total = stoveSizeKeys(p).length;
+    $('#stoveGuide span').textContent = !p.existingStove ? '按图改尺寸' : count && count < total ? '继续量灶' : '按图逐个量';
+    $('#kindTip').textContent = p.existingStove ? `已填 ${count}/${total} 项 · ${count < total ? '待量的先用预填值' : '请对照家里的灶复查'}` :
+      ({ single: '选大小，或直接填长和进深。', double: '两口锅一样大，填一口的直径。', large: '放一口大锅，量锅口最宽处。', heater: '只取暖，不配锅。整机另询价。' })[p.stoveKind];
     $('#stoveSizes').classList.toggle('out', g.stoveOut);
     sizeInputs.stoveOffset.row.hidden = !p.existingStove || g.stoveOut;
     sizeInputs.stoveBack.row.hidden = !p.existingStove;
     sizeInputs.stoveHeight.row.hidden = !p.existingStove && p.stoveKind !== 'heater';
-    sizeInputs.stoveOffset.label.textContent = `灶侧到${g.layout.stoveWallName}`;
-    sizeInputs.stoveBack.label.textContent = `灶背到${g.layout.kangWallName}`;
+    const heater = p.stoveKind === 'heater';
+    sizeInputs.stoveL.label.textContent = heater ? '炉身长' : '灶长';
+    sizeInputs.stoveW.label.textContent = '进深';
+    sizeInputs.stoveHeight.label.textContent = heater ? '炉身高' : '灶高';
+    sizeInputs.stoveOffset.label.textContent = `${heater ? '炉' : '灶'}侧到${g.layout.stoveWallName}`;
+    sizeInputs.stoveBack.label.textContent = `${heater ? '炉' : '灶'}背到${g.layout.kangWallName}${g.stoveOut ? '延长线' : ''}`;
     syncPlacement(p, g);
     for (const b of $$('[data-stove-example]')) {
       const s = stoveExamples[b.dataset.stoveExample];
       b.setAttribute('aria-pressed', s.stoveL === p.stoveL && s.stoveW === p.stoveW);
     }
-    for (const [key, { input, minus, plus }] of Object.entries(sizeInputs)) {
+    for (const [key, { input, minus, plus, row }] of Object.entries(sizeInputs)) {
       if (sizeInputs[key].row.hidden || Object.hasOwn(patch, key)) invalid.delete(key);
+      $('small', row).textContent = p.existingStove ? filled[key] ? '已填' : '待量' : '厘米';
+      row.classList.toggle('entered',!!filled[key]);
+      input.setAttribute('aria-label',sizeInputs[key].label.textContent + '（厘米）');
       if (!invalid.has(key) && (input !== document.activeElement || input.valueAsNumber !== cm(p[key]))) input.value = cm(p[key]);
       input.setAttribute('aria-invalid', invalid.has(key));
       minus.disabled = p[key] <= FIELDS.get(key).min;
@@ -175,7 +189,7 @@ export function initStove(state, updates, change) {
     let message = conflicts.map(plainIssue);
     if (!invalid.size && p.existingStove) {
       if (g.chimLeft && p.stoveBack < g.chimOuter - 1e-9) {
-        message = [`灶背到${g.layout.kangWallName}只有 ${cm(p.stoveBack)} 厘米，和图中的烟囱重叠。请核对蓝线两端。尺寸量准后仍重叠，请师傅复核布局。`, ...message.filter(t => !/灶膛通往|烟囱位置重叠/.test(t))];
+        message = [`灶背到${g.layout.kangWallName} ${cm(p.stoveBack)} 厘米，图中灶台与烟囱重叠。若读数无误，请保留原值，让师傅复核布局。`, ...message.filter(t => !/灶膛通往|烟囱位置重叠/.test(t))];
       } else if (g.inlet.blocked) {
         message = message.map(t => t.includes('进火口被挡') ? '灶和炕下的进烟位置没对上。请核对灶高、进深和灶背到墙的距离。' : t);
       }
@@ -183,6 +197,12 @@ export function initStove(state, updates, change) {
     $('#stoveMatch').textContent = [note, ...message, fixes.length ? '点下方建议先试试。' : ''].filter(Boolean).join(' ');
     feedback.scrollTop = 0;
     $('#stoveAdjust').replaceChildren();
+    if (!invalid.size && p.existingStove && g.chimLeft && p.stoveBack < g.chimOuter - 1e-9) {
+      const check = document.createElement('button');
+      check.textContent = '按图复量灶背距离';
+      check.onclick = () => measure('stoveBack');
+      $('#stoveAdjust').append(check);
+    }
     for (const fix of fixes) {
       const button = document.createElement('button');
       button.textContent = fix.label;
@@ -201,7 +221,8 @@ export function initStove(state, updates, change) {
       <span>${cost.unquoted ? '已报价' : p.existingStove ? '不含已有灶' : totalLabel(cost)} ${quoteMoney(cost.total)}${delta}</span>`;
     $('#stoveApply').classList.toggle('primary', !conflicts.length);
     $('#stoveApply').disabled = !!invalid.size;
-    $('#stoveApply').textContent = invalid.size ? '请检查尺寸' : conflicts.length ? '保留待调整' : '应用到方案';
+    $('#stoveApply').textContent = invalid.size ? '请检查尺寸' : conflicts.length ? '保留待调整' :
+      p.existingStove && count < total ? '先试排' : '应用到方案';
   }
   $('#stoveUndo').onclick = () => update(undo);
   function switchSource(existing) {
@@ -234,8 +255,7 @@ export function initStove(state, updates, change) {
     const field = FIELDS.get(key);
     const row = document.createElement('div');
     row.dataset.stoveSize = key;
-    const tip = ({stoveL:'沿炕长', stoveW:'沿炕宽', stoveHeight:'到台面'})[key];
-    row.innerHTML = `<label for="quick-${key}"><span>${label}</span> <small>${tip || '厘米'}</small></label>
+    row.innerHTML = `<label for="quick-${key}"><span>${label}</span> <small>厘米</small></label>
       <div class="step-input">
         <button aria-label="减小${label}">${icon('minus')}</button>
         <input type="number" inputmode="decimal" aria-describedby="stoveCaption" id="quick-${key}">
@@ -245,8 +265,8 @@ export function initStove(state, updates, change) {
     const [minus, plus] = $$('button', row), input = $('input', row);
     sizeInputs[key] = { row, label: $('label span', row), input, minus, plus };
     const step = () => draft.existingStove ? field.step : .05;
-    minus.onclick = () => update({ [key]: normalizeNumber(field, draft[key] - step()) });
-    plus.onclick = () => update({ [key]: normalizeNumber(field, draft[key] + step()) });
+    minus.onclick = () => fillSizes({ [key]: normalizeNumber(field, draft[key] - step()) });
+    plus.onclick = () => fillSizes({ [key]: normalizeNumber(field, draft[key] + step()) });
     input.onfocus = () => {
       editing = key;
       mode = ['stoveBack', 'stoveOffset'].includes(key) ? 'plan' : 'detail';
@@ -262,8 +282,9 @@ export function initStove(state, updates, change) {
     input.max = cm(field.max);
     input.step = cm(field.step);
     input.oninput = () => {
-      if (input.value && input.validity.valid && (input.valueAsNumber !== cm(draft[key]) || invalid.has(key))) {
-        update({ [key]: input.valueAsNumber / 100 });
+      if (input.value && input.validity.valid && (input.valueAsNumber !== cm(draft[key]) || invalid.has(key) ||
+          draft.existingStove && sizeInputs[key] && !stoveReadings(draft,entered)[key])) {
+        fillSizes({ [key]: input.valueAsNumber / 100 });
       }
     };
     input.onchange = () => {
@@ -273,13 +294,13 @@ export function initStove(state, updates, change) {
       // 长、深、高的米和厘米范围不相交。离墙距离可以是 1 厘米，只接受明确的厘米值。
       const metres = field.min > 0 && raw >= field.min && raw <= field.max && raw < cm(field.min);
       if (metres && Math.abs(raw * 100 - Math.round(raw * 100)) < 1e-8) {
-        return update({ [key]: raw }, `已按米换算，${label}为 ${cm(raw)} 厘米。`);
+        return fillSizes({ [key]: raw }, `已按米换算，${label}为 ${cm(raw)} 厘米。`);
       }
       if (!input.value || !input.validity.valid) {
         invalid.set(key, `${sizeInputs[key]?.label.textContent ?? label}支持 ${input.min}～${input.max} 厘米，请填整数。预览仍用上次有效值。`);
         return update();
       }
-      update({ [key]: raw / 100 });
+      fillSizes({ [key]: raw / 100 });
     };
     input.onkeydown = event => { if (event.key === 'Enter') input.blur(); };
   }
@@ -295,16 +316,21 @@ export function initStove(state, updates, change) {
   $('#stoveApply').onclick = () => {
     if (invalid.size) return;
     state.otherStove = other;
+    state.stoveReadings = stoveReadings(draft.existingStove ? draft : other,entered);
     for (const key of setupKeys) if (draft[key] !== state.p[key]) change(key, draft[key]);
-    updates.flush();
+    if (updates.pending) updates.flush();
+    else updates.refresh(false);
     dialog.close();
     const fit = stoveFit(state.p, state.g);
-    toast(fit.conflicts.length ? '已保留，仍有尺寸或位置需要调整' : `已应用灶台，炕长 ${cm(state.g.kangL)} 厘米`);
+    if (!fit.conflicts.length || !$('#quickResult').hidden) {
+      toast(fit.conflicts.length ? '已保留，请看调整建议' : `已应用灶台，炕长 ${cm(state.g.kangL)} 厘米`);
+    }
   };
   function open(existing = state.p.existingStove) {
     updates.flush();
     invalid.clear();
     draft = { ...state.p };
+    entered = state.stoveReadings;
     other = state.otherStove;
     kinds = {};
     togglePlacement(false);

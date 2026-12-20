@@ -316,8 +316,8 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
       render();
       if (saving) {
         const p = getSnapshot().params;
-        const flag = draft ? '待调整 · ' : '';
-        const base = `${flag}${p.roomL}×${p.roomW} 米 · ${p.existingStove ? '' : '新建'}${stoveLabel(p)} · ${p.stovePos === 'out' ? '室外灶' : '室内灶'}`;
+        const flag = draft ? '草稿·' : '';
+        const base = `${flag}${p.roomL}×${p.roomW}米·${p.existingStove ? '' : '新建'}${stoveLabel(p)}${p.stovePos === 'out' ? '·室外灶' : ''}`;
         const names = new Set(library.items.map(item => item.name));
         let candidate = base;
         for (let i = 2; names.has(candidate); i++) candidate = `${base} (${i})`;
@@ -331,7 +331,11 @@ export function initProjects(dialog, { getSnapshot, loadSnapshot, normalizeSnaps
     }
     input.disabled = $('#projectSave').disabled = !library;
     dialog.showModal();
-    if (saving && library) { input.focus(); input.select(); }
+    // 手机先展示完整的默认名称和保存按钮，想改名时才唤起软键盘。
+    if (saving && library) {
+      if (matchMedia('(pointer: coarse)').matches) $('#projectSave').focus({preventScroll:true});
+      else { input.focus(); input.select(); }
+    }
     $('.project-body').scrollTop = list.scrollTop = 0;
   };
 }

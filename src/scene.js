@@ -709,7 +709,8 @@ export class KangScene {
       const tanX = tanY * this.camera.aspect;
       const point = new THREE.Vector3();
       const explode = view === 'explode' ? 1 : this.state.explode;
-      let distance = to.p.distanceTo(to.t);
+      // 窄屏俯视时直接按墙角、灶台和烟囱的位置取景，避免高烟囱让整间房缩成小块。
+      let distance = view === 'top' && this.el?.clientWidth < 600 ? 0 : to.p.distanceTo(to.t);
       const { roomL, roomW } = this.g.layout;
       // 斜视时墙顶比墙脚更接近镜头。室外灶的地坪单独计入，避免为不存在的外墙留白。
       const room = { group: 'room', x0: -ROOM_WALL_T, x1: roomL + ROOM_WALL_T,

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>火炕设计器 · 房间布局与造价预估</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23b8542a'/%3E%3Cpath d='M32 10c8 10 14 16 14 25a14 14 0 0 1-28 0c0-6 4-10 7-15 1 4 3 6 5 6 0-6 1-11 2-16z' fill='%23ffb347'/%3E%3Cpath d='M32 28c4 5 7 8 7 13a7 7 0 0 1-14 0c0-4 3-7 7-13z' fill='%23fff3d6'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="assets/style.css">
@@ -64,10 +64,13 @@
           <h2 tabindex="-1">你的房间有多大？</h2>
           <button id="quickIntro" class="text-link" data-icon="help" aria-haspopup="dialog">火炕是什么</button>
         </div>
-        <p>选示例可带入房间和炕的尺寸，也能自己填。</p>
+        <div class="room-start">
+          <p>还没量？先选个大小相近的房间。</p>
+          <button id="measureHelp" class="text-link" data-icon="ruler" aria-haspopup="dialog">看图量房</button>
+        </div>
         <div id="roomSamples" role="group" aria-label="房间和火炕尺寸示例"></div>
         <div class="quick-section">
-          <h3 data-icon="ruler">房间尺寸<span class="quick-units" role="group" aria-label="房间尺寸单位"></span><button id="measureHelp" class="text-link" data-icon="help" aria-haspopup="dialog">怎么量</button></h3>
+          <h3 data-icon="ruler">房间尺寸<span class="quick-units" role="group" aria-label="房间尺寸单位"></span><small>点数字可修改</small></h3>
           <div data-size="roomL"></div>
           <div data-size="roomW"></div>
           <div data-size="roomH"></div>
@@ -80,10 +83,10 @@
       </section>
       <section id="quickKang" hidden>
         <div class="quick-title">
-          <h2 tabindex="-1">炕和灶怎么摆？</h2>
+          <h2 tabindex="-1">家里有灶台吗？</h2>
           <button id="editLayout" class="text-link" data-icon="plan" aria-haspopup="dialog">看平面 · 改门窗</button>
         </div>
-        <p>家里有灶就填实测尺寸。准备新建，先选灶型再看炕能放多大。</p>
+        <p>点「已有灶台」按图量家里的灶，或点「新建灶台」选灶型、试大小。</p>
         <div class="stove-entry" role="group" aria-label="选择新建灶台或已有灶台">
           <button id="editStove" aria-haspopup="dialog">
             <b data-icon="stove">新建灶台</b><span id="stoveHint"></span><i data-icon="arrow"></i>
@@ -396,7 +399,10 @@
     </div>
     <div class="stove-fields">
       <div id="stoveKinds" role="group" aria-label="选择灶型"></div>
-      <div id="kindTip"></div>
+      <div class="stove-help">
+        <div id="kindTip"></div>
+        <button id="stoveGuide" aria-haspopup="dialog" data-icon="ruler"><span></span></button>
+      </div>
       <div id="stoveExamples" role="group" aria-label="灶台尺寸示例，单位厘米"></div>
       <div id="stoveSizes"></div>
       <label class="stove-pot" for="stovePot"><span>锅口直径</span><select id="stovePot"></select></label>
@@ -419,6 +425,28 @@
     <div class="stove-result"><div id="stoveChange" aria-live="polite"></div><button id="stoveUndo" hidden>撤销调整</button></div>
     <div><button id="stoveCancel">取消</button><button id="stoveApply" class="primary">应用到方案</button></div>
   </footer>
+</dialog>
+<dialog id="stoveReadDlg" aria-labelledby="stoveReadTitle">
+  <form novalidate>
+    <header>
+      <b id="stoveReadIndex"></b>
+      <h3 id="stoveReadTitle"></h3>
+      <button type="button" id="stoveReadCancel">取消</button>
+    </header>
+    <div class="stove-read-body">
+      <div id="stoveReadPicture"></div>
+      <p id="stoveReadHint"></p>
+      <div class="stove-read-row">
+        <label class="reading-value"><input type="number" inputmode="numeric" id="stoveReadValue" aria-labelledby="stoveReadTitle" aria-describedby="stoveReadHint stoveReadInfo"><small>厘米</small></label>
+        <button type="button" id="stoveReadSame"></button>
+      </div>
+      <div id="stoveReadInfo" role="status"></div>
+    </div>
+    <footer>
+      <button type="button" id="stoveReadPrev">上一项</button>
+      <button type="submit" class="primary" id="stoveReadNext"></button>
+    </footer>
+  </form>
 </dialog>
 <dialog id="layoutDlg" class="simple-dlg" aria-labelledby="layoutTitle">
   <h3 id="layoutTitle">门和窗在哪面墙？</h3>

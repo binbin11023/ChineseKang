@@ -2,7 +2,7 @@ import { DEFAULTS, SEASONS } from './geom.js';
 import { loadParams, importDesign } from './params.js';
 import { normalizeCalibration } from './calibration.js';
 import { STEPS } from './steps.js';
-import { stoveSetup } from './appliances.js';
+import { stoveSetup, stoveReadings } from './appliances.js';
 import { normalizeSiteRecords } from './siteRecords.js';
 
 const STORE_KEY = 'huokang-designer-v1';
@@ -12,13 +12,14 @@ function completedSteps(done) {
 }
 
 export function normalizeSnapshot(data) {
-  return { params: importDesign(data), siteRecords: normalizeSiteRecords(data.siteRecords), calibration: normalizeCalibration(data.calibration), done: completedSteps(data.done) };
+  const params = importDesign(data);
+  return { params, stoveReadings: stoveReadings(params, data.stoveReadings), siteRecords: normalizeSiteRecords(data.siteRecords), calibration: normalizeCalibration(data.calibration), done: completedSteps(data.done) };
 }
 
 export function loadState(notify) {
   const state = {
     p: structuredClone(DEFAULTS),
-    siteRecords: {}, otherSiteRecords: {},
+    siteRecords: {}, otherSiteRecords: {}, stoveReadings: {},
     calibration: null,
     g: null, r: null,
     tab: 'overview',
@@ -35,6 +36,7 @@ export function loadState(notify) {
       if (s.otherStove?.existingStove === !state.p.existingStove) {
         state.otherStove = stoveSetup(loadParams(s.otherStove));
       }
+      state.stoveReadings = stoveReadings(state.p.existingStove ? state.p : state.otherStove, s.stoveReadings);
       try {
         state.siteRecords = normalizeSiteRecords(s.siteRecords);
         if (state.otherStove) state.otherSiteRecords = normalizeSiteRecords(s.otherSiteRecords);
@@ -50,7 +52,7 @@ export function loadState(notify) {
 
 export function saveState(state) {
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ p: state.p, siteRecords: state.siteRecords,
+    localStorage.setItem(STORE_KEY, JSON.stringify({ p: state.p, siteRecords: state.siteRecords, stoveReadings: state.stoveReadings,
       otherSiteRecords: state.otherSiteRecords, otherStove: state.otherStove, calibration: state.calibration, done: [...state.done], season: state.season }));
     return true;
   } catch {

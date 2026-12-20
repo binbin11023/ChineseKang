@@ -1,4 +1,4 @@
-import { stoveLabel, potLabel } from '../appliances.js';
+import { stoveLabel, potLabel, stoveSizeKeys, stoveReadings } from '../appliances.js';
 import { livingLabel } from '../living.js';
 import { CLIMATES, KANG_TYPES, FLUE_TYPES, FUELS, SEASONS } from '../geom.js';
 import { ENVELOPE, r1, r2, r3 } from '../calc.js';
@@ -14,6 +14,7 @@ import { $ } from './dom.js';
 
 function buildPrintable(state) {
   const { p, g, r } = state;
+  const missing = stoveSizeKeys(p).length - Object.keys(stoveReadings(p,state.stoveReadings)).length;
   const sec = (title, html) => `<div class="p-sec"><h2>${title}</h2>${html}</div>`;
   const kv = (rows) => `<table><tbody>${rows.map(([a, b]) => `<tr><th style="width:34%">${a}</th><td>${b}</td></tr>`).join('')}</tbody></table>`;
   const el = $('#printable');
@@ -33,7 +34,7 @@ function buildPrintable(state) {
     ['炕面板', `${p.slabType === 'cast' ? '现浇 C25 钢筋混凝土' : '预制空心板'}，厚 ${(p.slabT * 1000).toFixed(0)}mm`],
     ['灶台', `${stoveLabel(p)} · ${g.stoveOut ? '室外' : '室内'}，${p.stoveL}×${p.stoveW}×${r3(g.stoveH)} m${g.stoveOut ? `，过墙烟道长 ${(g.throatLen * 1000).toFixed(0)}mm` : ''}`],
     ['灶口与锅', `朝${g.layout.facingName}，${potLabel(g)}`],
-    ...(p.existingStove ? [['实测灶位', `${g.stoveOut ? '' : '侧面距端墙 ' + p.stoveOffset + ' m，'}灶背距墙 ${p.stoveBack} m。已有灶体及配件不重复计价，改接另计。`]] : []),
+    ...(p.existingStove ? [['已有灶位置', `${g.stoveOut ? '' : '侧面距端墙 ' + p.stoveOffset + ' m，'}灶背距墙 ${p.stoveBack} m。${missing ? `还有 ${missing} 项尺寸待量，暂按图中数值试排。` : ''}已有灶体及配件不重复计价，改接另计。`]] : []),
     ...(g.living ? [['实景试摆', livingLabel(g) + '。家具、人物和路线仅作示意。' + g.living.notes.join('。')]] : []),
     ['进火口（喉眼）', `${(p.inW * 1000).toFixed(0)} × ${(p.inH * 1000).toFixed(0)} mm，底标高 ${(g.inBot * 1000).toFixed(0)}mm，上檐距板底 ${(p.inTopGap * 1000).toFixed(0)}mm`],
     ['出烟口', `${(p.outW * 1000).toFixed(0)} × ${(p.outH * 1000).toFixed(0)} mm，底标高 ${(g.outBot * 1000).toFixed(0)}mm${g.chimOutside ? `，过墙长 ${(g.outPortLen * 1000).toFixed(0)}mm` : ''}`],

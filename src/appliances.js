@@ -39,6 +39,29 @@ export const setupKeys = [
 
 export const stoveSetup = p => Object.fromEntries(setupKeys.map(k => [k, p[k]]));
 
+// 仅记录用户实际填过的字段。试排默认数值和旧存档都不能代替一次填写。
+export function stoveSizeKeys(p) {
+  const keys = ['stoveL', 'stoveW'];
+  if (p.existingStove || p.stoveKind === 'heater') keys.push('stoveHeight');
+  if (p.existingStove && p.stovePos === 'in') keys.push('stoveOffset');
+  if (p.existingStove) keys.push('stoveBack');
+  return keys;
+}
+
+// 同一份本地草稿只有一台已有灶。换灶型或换墙后，不能沿用另一种量法的填写标记。
+export function stoveReadings(p, saved, filled = []) {
+  const result = {};
+  if (!p?.existingStove) return result;
+  for (const key of stoveSizeKeys(p)) {
+    const distance = key === 'stoveOffset' || key === 'stoveBack';
+    const basis = [p.stoveKind, p[key]];
+    if (distance) basis.push(p.kangWall, p.stoveSide, p.stovePos);
+    const signature = basis.join('/');
+    if (filled.includes(key) || saved?.[key] === signature) result[key] = signature;
+  }
+  return result;
+}
+
 export function otherSetup(p, g, saved) {
   if (saved && saved.existingStove !== p.existingStove) return stoveSetup(saved);
   return p.existingStove

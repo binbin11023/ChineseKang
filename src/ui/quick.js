@@ -14,7 +14,7 @@ import { initStove } from './quickStove.js';
 import { initLiving } from './quickLiving.js';
 import { renderFallback } from './drawings.js';
 import { livingLabel } from '../living.js';
-import { STOVE_KINDS } from '../appliances.js';
+import { STOVE_KINDS, stoveSizeKeys, stoveReadings } from '../appliances.js';
 import { cm, stoveFit } from '../stove.js';
 
 const samples = [
@@ -32,6 +32,40 @@ const choices = {
 const sessionKey = 'huokang-workspace';
 const fixed = n => Number(n.toFixed(2)).toString();
 const unitScale = () => $('.quick-panel').dataset.unit === '厘米' ? 100 : 1;
+
+// 部分手机只缩小可视区域，布局视口仍然是键盘弹出前的高度。
+function bindMobileKeyboard() {
+  const viewport = window.visualViewport;
+  if (!viewport || !matchMedia('(pointer: coarse)').matches) return;
+  const root = document.documentElement;
+  let frame;
+  function align() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      const input = document.activeElement;
+      const editing = input?.matches('input:not([type=checkbox],[type=radio]),textarea') && Math.abs(viewport.scale-1) < .01;
+      const keyboard = editing && innerHeight-viewport.height > 100;
+      root.classList.toggle('keyboard-open',keyboard);
+      if (keyboard) {
+        root.style.setProperty('--keyboard-space',Math.floor(viewport.height-12)+'px');
+        root.style.setProperty('--keyboard-top',Math.round(viewport.offsetTop+6)+'px');
+      } else {
+        root.style.removeProperty('--keyboard-space');
+        root.style.removeProperty('--keyboard-top');
+      }
+      if (!editing || !input.closest('.quick-content,#stoveDlg,#measureDlg,#inspectDlg,#stoveReadDlg,#projectsDlg')) return;
+      const box = input.getBoundingClientRect();
+      const parent = input.closest('.stove-body,#inspectEntry,.stove-read-body');
+      const top = parent?.getBoundingClientRect().top ?? viewport.offsetTop;
+      const bottom = parent?.getBoundingClientRect().bottom ??
+        Math.min(viewport.offsetTop + viewport.height, input.closest('.quick-content') ? $('.quick-footer').getBoundingClientRect().top : Infinity);
+      if (box.top < top + 6 || box.bottom > bottom - 6) input.scrollIntoView({ block: 'center' });
+    });
+  }
+  viewport.addEventListener('resize',align);
+  document.addEventListener('focusin',align);
+  document.addEventListener('focusout',align);
+}
 
 // 复用完整表单的 change，气候联动、缓存失效、存档和报价统一处理。
 function bindInputs(state, change, remember) {
@@ -100,6 +134,7 @@ function bindInputs(state, change, remember) {
         <button aria-label="增大${name}">${icon('plus')}</button>
       </div>`;
     const input = $('input', row);
+    input.onfocus = () => input.select();
     const apply = raw => {
       if (!Number.isFinite(raw)) {
         input.value = fixed(state.p[key] * unitScale());
@@ -134,7 +169,7 @@ function bindInputs(state, change, remember) {
   }
 }
 
-function syncInputs({ p, g, otherStove }) {
+function syncInputs({ p, g, otherStove, stoveReadings: entries }) {
   const scale = unitScale(), unit = scale === 1 ? '米' : '厘米';
   for (const button of $$('.quick-units button')) button.setAttribute('aria-pressed', button.textContent === unit);
   for (const button of $$('[data-sample]')) {
@@ -163,9 +198,10 @@ function syncInputs({ p, g, otherStove }) {
     const btn = $(id), active = p.existingStove === existing;
     btn.setAttribute('aria-pressed', active);
     const choice = active ? p : otherStove;
-    $('span', btn).textContent = choice
-      ? `${STOVE_KINDS[choice.stoveKind].name} · ${cm(choice.stoveL)} × ${cm(choice.stoveW)} 厘米`
-      : existing ? '按家里的灶配炕' : '选灶型和尺寸';
+    const pending = existing && choice ? stoveSizeKeys(choice).length - Object.keys(stoveReadings(choice,entries)).length : 0;
+    $('span', btn).textContent = !choice ? existing ? '按图量家里的灶' : '选灶型和尺寸' :
+      pending ? `${STOVE_KINDS[choice.stoveKind].name} · ${pending} 项待量` :
+      `${STOVE_KINDS[choice.stoveKind].name} · ${cm(choice.stoveL)} × ${cm(choice.stoveW)} 厘米`;
     btn.title = active ? '点这里修改当前灶台' : choice ? '查看之前试过的尺寸' : '点这里试配';
   }
   $('#livingHint').textContent = g.living ? livingLabel(g) : '摆家具，看看能不能走动';
@@ -211,6 +247,7 @@ export function initQuick({ state, updates, change, revealField, scene3d, toolba
   } catch { /* 存储不可用时仍可完成简易设计 */ }
   if (location.hash) active = false;
   document.body.classList.toggle('guided', active);
+  bindMobileKeyboard();
   bindInputs(state, change, remember);
   bindRoomMeasurement(state,updates,change,unitScale);
   bindOpenings(state, updates, change, () => { openFull(); $('#btnLayout').click(); });
@@ -293,9 +330,14 @@ export function initQuick({ state, updates, change, revealField, scene3d, toolba
     if (fit.overflow) message.textContent = `沿墙布置超出${g.layout.kangWallName} ${cm(-g.wallSpan.remaining)} 厘米。`;
     if (fit.blocked || fit.incompatible || (p.existingStove && (fit.overflow || issue.startsWith('灶台'))) ||
         (fit.overflow && step === 1 && !g.stoveOut)) {
-      message.textContent = fit.conflicts.slice(0, 2).map(plainIssue).join(' ');
-      fix.textContent = '试配灶台和炕';
-      fix.onclick = editStove;
+      const overlap = p.existingStove && g.chimLeft && p.stoveBack < g.chimOuter - 1e-9;
+      message.textContent = overlap ? `灶背到${g.layout.kangWallName} ${cm(p.stoveBack)} 厘米，图中灶台与烟囱重叠。` :
+        g.inlet.blocked ? '灶和炕下的进烟位置没对上。' : plainIssue(fit.conflicts[0] || issue);
+      fix.textContent = overlap ? '看图核对' : '试配灶和炕';
+      fix.onclick = overlap ? () => {
+        go(2);
+        inspection.open('灶台与火炕匹配');
+      } : editStove;
       return;
     }
     // 只在自动适配确实能消除当前提示时提供快捷操作，不直接覆盖手填值。
@@ -326,9 +368,9 @@ export function initQuick({ state, updates, change, revealField, scene3d, toolba
     const canSave = $('#storageWarning').hidden;
     if (step === 2) {
       const data = renderSummary(state);
-      needsReview = data.needsReview || data.progress.attention > 0;
+      needsReview = data.needsReview || data.progress.attention > 0 || data.unfilled.length > 0;
       review.render(data);
-      inspection.overview();
+      inspection.overview(data);
       $('#quickSaveHint').hidden = canSave && (data.progress.started || !$('#quickAdvice').hidden);
       $('#quickSaveHint').textContent = !canSave ? '请下载备份，下次从“我的方案”打开。' :
         '点「看图核对」填尺寸、记现场结果。点下方各行可修改方案。';

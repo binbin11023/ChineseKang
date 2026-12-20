@@ -72,6 +72,7 @@ export async function summaryImage(state, date) {
   row('灶长、深、高', data.stoveSize);
   row('灶口和锅', data.stoveDetail);
   if (data.wallDistances) row('灶台位置', data.wallDistances);
+  if (data.unfilled.length) paragraph(`已有灶还有 ${data.unfilled.length} 项尺寸待量，暂按图中数值试排。`,accent);
   if (state.g.living) row('实景试摆', livingLabel(state.g));
   row('门窗', data.doors);
   section('温度与费用估算');

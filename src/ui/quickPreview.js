@@ -69,7 +69,7 @@ export function initPreview(scene, toolbar, editStove) {
     if (!root.hidden) projectLabels({
       el: scene.el, groups: scene.groups, camera: scene.camera, clipPlanes: scene.clipPlanes,
       labels, labelLines, state: scene.state,
-    }, true);
+    }, true, scene.el.clientWidth < 600 ? Math.max(12,(scene.el.clientWidth - 390) / 2) : undefined);
   }
 
   function update() {

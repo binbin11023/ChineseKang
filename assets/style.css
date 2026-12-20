@@ -1822,3 +1822,113 @@ body:not(.guided) .quick,
   #inspectDlg #inspectFill { gap: 3px; }
   #inspectMore, #inspectFill { padding-inline: 3px; }
 }
+
+/* 首次量房、逐个量灶。图和本项输入放在一起，数字键盘弹出后仍可前后切换。 */
+.keyboard-open :is(#measureDlg,#projectsDlg,#stoveReadDlg,#stoveDlg,#inspectDlg.recording)[open] {
+  position: fixed; inset-block: var(--keyboard-top) auto; margin-block: 0; max-height: var(--keyboard-space);
+}
+.keyboard-open #inspectDlg.recording .inspect-main { grid-template: minmax(0,1fr) / minmax(0,1fr); }
+.keyboard-open #inspectDlg.recording .inspect-model { display: none; }
+.keyboard-open #stoveReadPicture svg { max-height: clamp(65px,var(--keyboard-space) - 275px,152px); }
+.room-start, .stove-help, #stoveReadDlg header, #stoveReadDlg footer, .stove-read-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.room-start p { margin: 0; }
+#measureHelp, #stoveGuide { color: #a63d15; font-size: 13px; white-space: nowrap; min-height: 38px; }
+#measureHelp { padding-inline: 4px; }
+#quickRoom h3 small { margin-left: auto; color: #77685b; font-size: 12px; font-weight: 400; }
+.stove-help { margin: 7px 0 9px; }
+#kindTip { margin: 0; line-height: 1.5; }
+#stoveGuide { display: flex; gap: 4px; align-items: center; border-radius: 9px; background: #fff5ec; border-color: #efbf9e; font-weight: 600; padding: 7px 9px; }
+#stoveGuide svg { width: 16px; height: 16px; }
+#stoveSizes label { display: flex; align-items: center; gap: 5px; }
+#stoveDlg.measured #stoveSizes small, .reading-tag {
+  display: inline-block; color: #9a4914; background: #fff1df; font-size: 11px; padding: 1px 4px; border-radius: 4px; font-weight: 500;
+}
+#stoveDlg.measured #stoveSizes .entered small, .reading-tag[data-filled] { color: #1a6c51; background: #e8f6ed; }
+.reading-tag { margin-left: 5px; }
+#quickSummary .stove-pending { color: #a04014; font-weight: 600; }
+#stoveReadDlg {
+  padding: 0; width: min(96vw,432px); max-width: none; border-radius: 16px; overflow: hidden; color: var(--ink);
+}
+#stoveReadDlg form { display: flex; flex-direction: column; max-height: min(94dvh, var(--keyboard-space,100dvh)); }
+#stoveReadDlg header, #stoveReadDlg footer { flex: none; padding: 11px 16px; }
+#stoveReadDlg h3 { margin: 0 auto 0 0; font-size: 18px; }
+#stoveReadIndex { font-size: 14px; color: #af3e0e; background: #fff1e6; padding: 5px 10px; border-radius: 7px; }
+#stoveReadCancel { font-size: 14px; border: 0; color: #735e50; min-height: 38px; }
+.stove-read-body { padding: 0 16px; overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+#stoveReadPicture { background: #faf6f0; border: 1px solid #f4e6d5; border-radius: 12px; }
+#stoveReadPicture svg { display: block; width: 100%; max-height: min(28dvh,176px); }
+#stoveReadHint { font-size: 15px; font-weight: 500; margin: 11px 0; }
+.stove-read-row { padding: 3px; gap: 12px; }
+.stove-read-row .reading-value { margin: 0; min-height: 48px; }
+#stoveReadValue { font-size: 20px; font-weight: 600; }
+#stoveReadValue::placeholder { font-size: 15px; font-weight: 400; }
+#stoveReadSame { flex: none; color: #165f7b; background: #f1f8fa; border-color: #c6dfe9; min-height: 46px; }
+#stoveReadInfo { color: #685c52; font-size: 13px; margin: 8px 0 12px; }
+#stoveReadInfo.invalid { color: #ab340b; }
+#stoveReadDlg footer { border-top: 1px solid var(--soft-line); }
+#stoveReadDlg footer button { min-height: 45px; border-radius: 10px; font-size: 15px; }
+#stoveReadNext { flex: 1; }
+
+@media screen and (max-width: 900px) {
+  .guided .quick-content :is(button,input,select) { scroll-margin-bottom: 110px; }
+  .guided #quickWarning:not([hidden]) { display: flex; align-items: center; gap: 6px; max-height: none; line-height: 1.5; }
+  .guided #quickWarning span { flex: 1; max-height: 12vh; overflow: auto; }
+  #fixLayout { flex: none; min-height: 38px; max-width: 42%; margin: 0; padding: 4px 7px; text-decoration: none;
+    background: white; border: 1px solid #ecb988; border-radius: 8px; }
+  .guided:has(#quickWarning:not([hidden])) #toast { top: 12px; bottom: auto; }
+  .room-start p { margin: 0; }
+  #roomSamples { margin-top: 3px; }
+  .quick-units button { min-height: 30px; min-width: 36px; }
+  #quickRoom .step-input input, #stoveSizes .step-input input { height: 38px; }
+  #quickKang .step-input button, #stoveSizes .step-input button { width: 37px; height: 39px; }
+  .quick-auto { min-height: 36px; }
+  #quickFollow { min-height: 44px; margin: 7px 0 3px; }
+  #quickChecks [data-inspect], #quickSummary button, .quick-links button { min-height: 42px; }
+  .site-choice span { min-height: 42px; }
+  .saving #projectForm { display: grid; grid-template-columns: minmax(0,1fr); }
+  .saving #projectName, .saving #projectSave { width: 100%; min-height: 44px; }
+}
+@media screen and (max-width: 680px) {
+  #stoveDlg, #livingDlg { max-height: min(96dvh, var(--keyboard-space,100dvh)); }
+  #stoveDlg header { padding-top: 8px; }
+  #stoveDlg footer { padding: 9px 12px; }
+  #stovePlacement select { font-size: 16px; }
+  #stoveReadDlg { max-height: none; }
+  #stoveSizes .step-input input, .step-input input { min-height: 36px; }
+  #stoveExamples b { display: inline; }
+  #stoveExamples button { min-height: 40px; }
+  #stoveKinds button { font-size: 13px; min-height: 54px; }
+  #stoveSizes > div { scroll-margin: 12px; }
+  .stove-feedback { max-height: min(32dvh,222px); }
+  #stoveAdjust button { min-height: 40px; }
+  #stoveReadDlg header, #stoveReadDlg footer { padding-inline: 12px; }
+  .stove-read-body { padding-inline: 12px; }
+  #stoveReadDlg h3 { font-size: 16px; }
+  #stoveReadInfo { font-size: 12px; }
+}
+@media screen and (max-width: 375px) {
+  .room-start p { font-size: 12px; }
+  .room-start { gap: 3px; }
+  #measureHelp { font-size: 12px; padding-inline: 0; }
+  #kindTip { font-size: 12px; }
+  #stoveDlg #stoveGuide { padding-inline: 7px; }
+  #stoveKinds button { font-size: 12px; }
+  #stoveKinds b { white-space: nowrap; }
+  #stoveExamples b { display: block; margin-right: 0; }
+  #stoveReadDlg header { gap: 6px; }
+  #stoveReadCancel { padding-inline: 6px; }
+}
+@media screen and (max-height: 520px) {
+  #stoveReadDlg header, #stoveReadDlg footer { padding-block: 4px; }
+  #stoveReadPicture svg { max-height: clamp(68px,100dvh - 238px,139px); }
+  #stoveReadHint { font-size: 13px; margin-block: 5px; }
+  .stove-read-row .reading-value, #stoveReadSame, #stoveReadDlg footer button { min-height: 40px; }
+  #stoveReadInfo { margin-block: 4px; }
+  #stoveDlg:has(input[type=number]:focus) .stove-preview { display: none; }
+  #stoveDlg:has(input[type=number]:focus) #stovePlacement { display: none; }
+  #stoveDlg:has(input[type=number]:focus) .stove-feedback { max-height: 20dvh; }
+  #measureDlg svg { max-height: 21dvh; }
+  #measureDlg p { margin-block: 4px; font-size: 13px; }
+}

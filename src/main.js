@@ -59,6 +59,7 @@ function init() {
       if (params && typeof params === 'object' && !Array.isArray(params)) {
         state.p = loadParams(params, state.p);
         state.otherStove = null;
+        state.stoveReadings = {};
         state.siteRecords = {};
         state.otherSiteRecords = {};
         syncForm();

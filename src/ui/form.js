@@ -2,7 +2,7 @@ import { FLUE_TYPES, KANG_TYPES, FUELS, FUEL_PRICES, STOVE_POS, CLIMATES } from 
 import { matchFuel, FEED_KG_RANGE, r1 } from '../calc.js';
 import { SCHEMA, MAX_PRICE, applyClimateDefaults } from '../params.js';
 import { $, syncRange, clearLinkParam, toast } from './dom.js';
-import { otherSetup, stoveSetup, stovePreset } from '../appliances.js';
+import { otherSetup, stoveSetup, stovePreset, stoveReadings, stoveSizeKeys } from '../appliances.js';
 
 const NOTES = {
   type: p => KANG_TYPES[p.type].desc,
@@ -148,6 +148,10 @@ export function initForm(state, updates) {
         if (Math.abs(v - Number(raw)) > 1e-8) {
           toast(`${it.label}范围 ${it.min}–${it.max} ${it.unit}，步长 ${it.step}，已调整为 ${v} ${it.unit}`);
         }
+        if (state.p.existingStove && stoveSizeKeys(state.p).includes(key) && Math.abs(v - Number(raw)) <= 1e-8) {
+          state.stoveReadings = stoveReadings({...state.p,[key]:v*sc},state.stoveReadings,[key]);
+          if (getP(key) === v * sc) return updates.refresh(false);
+        }
         if (getP(key) === v * sc) return;
         change(key, v * sc, dragging);
       };
@@ -200,6 +204,9 @@ export function initForm(state, updates) {
   function applyDimension(key, value) {
     if (key === 'kangL') state.p.autoKang = false;
     state.p[key] = value;
+    if (state.p.existingStove && stoveSizeKeys(state.p).includes(key)) {
+      state.stoveReadings = stoveReadings(state.p,state.stoveReadings,[key]);
+    }
     clearLinkParam('p');
     syncForm([key, 'autoKang']);
     updates.refresh();
