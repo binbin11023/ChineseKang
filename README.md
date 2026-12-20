@@ -2,6 +2,8 @@
 
 ChineseKang 是一个在浏览器中运行的火炕（柴灶连炕）设计工具。选择气候区，输入房间、炕体和烟道尺寸，就能在 Three.js 三维模型中查看布局，并对照平面图、剖面图、材料清单和造价估算调整方案。项目还提供四季使用说明和 18 步搭建演示。
 
+项目采用 [ISC 开源协议](LICENSE)。随应用打包的 [Three.js](https://github.com/mrdoob/three.js/blob/r170/LICENSE) 采用 MIT 许可。构建时会将两份许可全文写入 `assets/app.js`，分发时请保留这些声明。
+
 > ⚠️ 本工具是**辅助设计参考**，不能替代有资质的工程师现场确认。施工前请结合房屋实际状况和当地工匠经验复核。
 
 ---
@@ -309,6 +311,7 @@ ChineseKang/
 │   ├── t1.mjs          Node 自检：打印几何、计算、校验、材料清单
 │   ├── shot.mjs        无头浏览器截图（调试用）
 │   └── svgshot.mjs     直接把图纸 SVG 渲染成 PNG（调试用）
+├── LICENSE             ChineseKang 的 ISC 开源协议
 ├── build.mjs           esbuild 打包配置
 ├── serve.mjs           零依赖静态服务器
 ├── start.sh            启动脚本（macOS / Linux / Git Bash）
